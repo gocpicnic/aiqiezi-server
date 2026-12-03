@@ -12,6 +12,7 @@ use super::JsonState;
 
 mod import;
 mod ping;
+mod server_check;
 mod server_info;
 mod status;
 
@@ -25,6 +26,9 @@ pub(super) async fn dispatch(
         "ping" => ping::handle(request_id),
         "server-info" => server_info::handle(state, request_id),
         "status" => status::handle(state, request_id),
+        aiqiezi_proto::COMMAND_SERVER_CHECK => {
+            server_check::handle(state, request_id, &request.params).await
+        }
         aiqiezi_proto::COMMAND_IMPORT => {
             import::handle(state, remote_id, request_id, &request.params).await
         }

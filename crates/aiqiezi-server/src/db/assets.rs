@@ -6,6 +6,7 @@
 */
 
 use anyhow::{bail, Context};
+use serde::Serialize;
 use sqlx::types::chrono::{DateTime, Utc};
 use uuid::Uuid;
 
@@ -19,6 +20,40 @@ pub const STORAGE_STATUS_COMPLETE: &str = "complete";
 pub const STORAGE_STATUS_FAILED: &str = "failed";
 #[allow(dead_code)]
 pub const STORAGE_STATUS_MISSING: &str = "missing";
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, sqlx::FromRow)]
+pub struct AssetStatusCounts {
+    pub total: i64,
+    pub pending: i64,
+    pub downloading: i64,
+    pub complete: i64,
+    pub failed: i64,
+    pub missing: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, sqlx::FromRow)]
+pub struct DownloadQueueSummary {
+    pub pending: i64,
+    pub failed: i64,
+    pub missing: i64,
+    pub due: i64,
+    #[serde(skip)]
+    pub oldest_next_attempt_at: Option<DateTime<Utc>>,
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct AssetBlobInfo {
+    pub content_hash: Vec<u8>,
+    pub size_bytes: i64,
+    pub storage_status: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct AssetStatusInfo {
+    pub content_hash: Vec<u8>,
+    pub storage_status: String,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub struct AssetRecord {
@@ -83,6 +118,72 @@ impl Database {
         .fetch_optional(&self.pool)
         .await
         .context("find asset by id")
+    }
+
+    pub async fn asset_status_counts(&self) -> anyhow::Result<AssetStatusCounts> {
+        sqlx::query_as::<_, AssetStatusCounts>(
+            "select
+                 count(*) as total,
+                 count(*) filter (where storage_status = 'pending') as pending,
+                 count(*) filter (where storage_status = 'downloading') as downloading,
+                 count(*) filter (where storage_status = 'complete') as complete,
+                 count(*) filter (where storage_status = 'failed') as failed,
+                 count(*) filter (where storage_status = 'missing') as missing
+             from assets",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .context("summarize asset storage status")
+    }
+
+    pub async fn download_queue_summary(&self) -> anyhow::Result<DownloadQueueSummary> {
+        sqlx::query_as::<_, DownloadQueueSummary>(
+            "select
+                 count(*) filter (where storage_status = 'pending') as pending,
+                 count(*) filter (where storage_status = 'failed') as failed,
+                 count(*) filter (where storage_status = 'missing') as missing,
+                 count(*) filter (
+                     where storage_status in ('pending', 'failed')
+                       and (next_attempt_at is null or next_attempt_at <= now())
+                 ) as due,
+                 min(next_attempt_at) filter (
+                     where storage_status in ('pending', 'failed')
+                 ) as oldest_next_attempt_at,
+                 (
+                     select last_error
+                     from assets
+                     where storage_status = 'failed'
+                       and last_error is not null
+                     order by created_at desc
+                     limit 1
+                 ) as last_error
+             from assets",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .context("summarize asset download queue")
+    }
+
+    pub async fn asset_blob_info(&self) -> anyhow::Result<Vec<AssetBlobInfo>> {
+        sqlx::query_as::<_, AssetBlobInfo>(
+            "select content_hash, size_bytes, storage_status
+             from assets
+             order by created_at",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .context("list asset blob metadata")
+    }
+
+    pub async fn asset_status_info(&self) -> anyhow::Result<Vec<AssetStatusInfo>> {
+        sqlx::query_as::<_, AssetStatusInfo>(
+            "select content_hash, storage_status
+             from assets
+             order by created_at",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .context("list asset statuses")
     }
 
     pub async fn find_vfs_child(

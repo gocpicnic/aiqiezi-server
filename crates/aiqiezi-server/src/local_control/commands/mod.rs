@@ -10,6 +10,8 @@ use aiqiezi_proto::{error_codes, Request, Response};
 use super::LocalState;
 
 mod healthcheck;
+mod media_list;
+mod media_status;
 mod reload_whitelist;
 mod set_password;
 mod shutdown;
@@ -20,6 +22,14 @@ pub(super) async fn dispatch(state: &LocalState, request: Request) -> (Response,
     match request.command.as_str() {
         "status" => (status::handle(state, request_id).await, false),
         "healthcheck" => (healthcheck::handle(state, request_id).await, false),
+        "media-status" => (
+            media_status::handle(state, request_id, &request.params).await,
+            false,
+        ),
+        "media-list" => (
+            media_list::handle(state, request_id, &request.params).await,
+            false,
+        ),
         "shutdown" => shutdown::handle(request_id),
         "set-password" => (
             set_password::handle(state, request_id, &request.params).await,

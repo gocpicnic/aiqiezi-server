@@ -11,6 +11,7 @@ mod cli_commands;
 mod config;
 mod daemon;
 mod db;
+mod diagnostics;
 mod downloads;
 mod endpoint;
 mod error;
@@ -64,6 +65,21 @@ pub(crate) enum Command {
     Status,
     /// Check daemon health
     Healthcheck,
+    /// Show media store and asset diagnostics
+    MediaStatus {
+        /// Probe every tagged/stored blob and cross-check completed assets
+        #[arg(long)]
+        deep: bool,
+    },
+    /// List media tags and blob status
+    MediaList {
+        /// Maximum number of tags to return (1-1000)
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+        /// Only list tags with this prefix
+        #[arg(long)]
+        prefix: Option<String>,
+    },
     /// Ask the running daemon to shut down
     Shutdown,
 }

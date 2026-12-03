@@ -16,8 +16,8 @@ Completed: Phase 0, Phase 0B, Phase 1, Phase 1B daemon infrastructure
 Phase 1C bootstrap password authentication, the Phase 2 PostgreSQL foundation
 (connection pool, migration workflow, `clients` schema, repository, and
 database-aware status/health checks), and Phase 2.4 asset/VFS metadata plus the
-asynchronous PostgreSQL-backed import queue and all-whitelist client-provider
-download manager.
+asynchronous PostgreSQL-backed import queue, all-whitelist client-provider
+download manager, and storage diagnostics.
 
 Docker runtime image, Compose stack, entrypoint, and manual build/push/save
 workflow are implemented ahead of the main phase order. Docker image tags use
@@ -710,6 +710,22 @@ Deferred:
 - thumbnails, EXIF, and metadata extraction;
 - `import-dir` batching at the server API level.
 
+### Step 2.4c — Storage diagnostics
+
+Implemented:
+
+- authenticated JSON `server-check` with aggregate database, queue, store, and
+  consistency summaries;
+- optional deep scan of tagged/stored blobs and completed-asset cross-checks;
+- local-only `media-status` and `media-list` operator commands;
+- fast summaries avoid per-blob status checks; deep scans are explicit.
+
+Deferred:
+
+- per-blob remote listing (must remain local-only to avoid archive enumeration);
+- full content rehashing (`--verify-content`);
+- automatic reconciliation that marks missing media.
+
 ### Step 2.5 — Repository layer
 
 Implement typed repository functions for:
@@ -1260,6 +1276,8 @@ Implemented:
   `Downloader`, persistent blob tags, and import tests;
 - Phase 2.4b — asynchronous PostgreSQL import queue, all-whitelist background
   download manager, retry backoff, and interrupted-download recovery;
+- Phase 2.4c — authenticated `server-check` diagnostics plus local-only
+  `media-status` / `media-list` consistency inspection;
 - Docker runtime image, Compose stack, and deployment documentation.
 
 Not implemented yet:

@@ -5,21 +5,24 @@
   license that can be found in the LICENSE file.
 */
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context};
 use iroh::{Endpoint, EndpointId};
 use iroh_blobs::api::blobs::BlobStatus;
 use iroh_blobs::api::downloader::Shuffled;
+use iroh_blobs::api::tags::TagInfo;
 use iroh_blobs::api::Store;
 use iroh_blobs::store::fs::FsStore;
 use iroh_blobs::{BlobsProtocol, Hash, HashAndFormat};
+use n0_future::StreamExt;
 
 /// The content-addressed iroh-blobs store used for media data.
 #[derive(Clone)]
 pub struct MediaStore {
     _fs: FsStore,
     store: Store,
+    dir: PathBuf,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,7 +48,15 @@ impl MediaStore {
             .await
             .context("load media blob store")?;
         let store: Store = (*fs).clone();
-        Ok(Self { _fs: fs, store })
+        Ok(Self {
+            _fs: fs,
+            store,
+            dir: media_dir.to_path_buf(),
+        })
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
     }
 
     pub fn protocol(&self) -> BlobsProtocol {
@@ -60,6 +71,33 @@ impl MediaStore {
                 MediaHealth::Unavailable
             }
         }
+    }
+
+    pub async fn tags(&self) -> anyhow::Result<Vec<TagInfo>> {
+        let mut stream = self.store.tags().list().await.context("list blob tags")?;
+        let mut tags = Vec::new();
+        while let Some(tag) = stream.next().await {
+            tags.push(tag.context("read blob tag")?);
+        }
+        tags.sort_by(|left, right| left.name.0.cmp(&right.name.0));
+        Ok(tags)
+    }
+
+    pub async fn blob_status(&self, hash: Hash) -> anyhow::Result<BlobStatus> {
+        self.store
+            .blobs()
+            .status(hash)
+            .await
+            .context("check blob status")
+    }
+
+    pub async fn stored_blob_hashes(&self) -> anyhow::Result<Vec<Hash>> {
+        self.store
+            .blobs()
+            .list()
+            .hashes()
+            .await
+            .context("list stored blobs")
     }
 
     pub async fn complete_size(&self, hash: Hash) -> anyhow::Result<Option<u64>> {

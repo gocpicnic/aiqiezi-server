@@ -6,6 +6,8 @@
 */
 
 pub mod healthcheck;
+pub mod media_list;
+pub mod media_status;
 pub mod migrate;
 pub mod migrate_status;
 pub mod set_password;
@@ -32,6 +34,10 @@ pub async fn run(command: Command, config: &Config) -> Result<(), AppError> {
         Command::MigrateStatus => migrate_status::run(config).await,
         Command::Status => status::run(config).await,
         Command::Healthcheck => healthcheck::run(config).await,
+        Command::MediaStatus { deep } => media_status::run(config, deep).await,
+        Command::MediaList { limit, prefix } => {
+            media_list::run(config, limit, prefix.as_deref()).await
+        }
         Command::Shutdown => shutdown::run(config).await,
     }
 }

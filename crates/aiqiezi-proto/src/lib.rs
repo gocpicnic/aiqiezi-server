@@ -22,6 +22,9 @@ pub const ALPN_AUTH: &[u8] = b"/aiqiezi-auth/1";
 /// JSON command used to import a file or folder.
 pub const COMMAND_IMPORT: &str = "import";
 
+/// JSON command used to request server health and storage diagnostics.
+pub const COMMAND_SERVER_CHECK: &str = "server-check";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ImportKind {

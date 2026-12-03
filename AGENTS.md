@@ -78,6 +78,8 @@ crates/aiqiezi-server/src/
 │   ├── set_password.rs
 │   ├── status.rs
 │   ├── healthcheck.rs
+│   ├── media_status.rs
+│   ├── media_list.rs
 │   └── shutdown.rs
 ├── db/                        # pool, migration status, repositories
 │   ├── mod.rs
@@ -86,6 +88,8 @@ crates/aiqiezi-server/src/
 ├── media/                     # iroh-blobs store and downloader
 │   └── mod.rs
 ├── downloads/                 # PostgreSQL-backed asset download manager
+│   └── mod.rs
+├── diagnostics/               # read-only asset/blob consistency summaries
 │   └── mod.rs
 ├── json_handler/
 │   ├── mod.rs                 # iroh JSON framing and handler only
@@ -108,6 +112,8 @@ crates/aiqiezi-server/src/
         ├── mod.rs             # declarations and dispatch only
         ├── status.rs
         ├── healthcheck.rs
+        ├── media_status.rs
+        ├── media_list.rs
         ├── shutdown.rs
         ├── set_password.rs
         └── reload_whitelist.rs
@@ -258,6 +264,9 @@ create index clients_enabled_idx on clients(enabled);
   store. Use explicit maintenance/cleanup when it exists.
 - Treat `blob:<hash>` tags as registration/audit metadata, not a background
   GC policy.
+- Use the iroh-blobs API for diagnostics; never read `blobs.db` or the redb
+  files directly. Remote diagnostics return aggregate counts only; detailed
+  tag/hash lists stay on the local control socket.
 - Use persistent `import/<hash>` tags on clients for queued imports, and
   temporary tags only for short-lived local operations.
 - Do not enable iroh-blobs push requests for imports.
@@ -481,6 +490,9 @@ For Markdown use an HTML comment with the same content.
   self-contained. Run them with `make test-db`; CI starts PostgreSQL and runs
   both the unit and integration test passes.
 - Test media hash verification.
+- Test `server-check` and `media-status` fast/deep summaries, including missing
+  blobs, size mismatches, tags without assets, and stored blobs without tags.
+- Test `media-list` limits and prefix filtering.
 - Test whitelist enforcement for allowed, unknown, disabled, and removed
   clients.
 - Test bootstrap login, `password_change_required`, password change, restart

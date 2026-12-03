@@ -36,8 +36,8 @@ make docker-push
 build tags the semantic version, a dated image, and `latest`:
 
 ```text
-ghcr.io/gocpicnic/aiqiezi-server:v0.4.0
-ghcr.io/gocpicnic/aiqiezi-server:v0.4.0-20261203090323
+ghcr.io/gocpicnic/aiqiezi-server:v0.5.0
+ghcr.io/gocpicnic/aiqiezi-server:v0.5.0-20261203095241
 ghcr.io/gocpicnic/aiqiezi-server:latest
 ```
 
@@ -81,12 +81,12 @@ This creates semantic, dated, and `latest` tags. Export all three:
 
 ```bash
 IMAGE=ghcr.io/gocpicnic/aiqiezi-server
-TAG=v0.4.0-20261203090323
+TAG=v0.5.0-20261203095241
 ARCHIVE=imagefiles/aiqiezi-server-${TAG}.tar
 
 mkdir -p imagefiles
 docker save -o "$ARCHIVE" \
-  "${IMAGE}:v0.4.0" \
+  "${IMAGE}:v0.5.0" \
   "${IMAGE}:${TAG}" \
   "${IMAGE}:latest"
 
@@ -173,6 +173,14 @@ docker exec "$CONTAINER" aiqiezi-server status | jq \
 docker exec "$CONTAINER" aiqiezi-server healthcheck | jq \
   '{ok, checks:.data.checks}'
 
+docker exec "$CONTAINER" aiqiezi-server media-status --deep | jq \
+  '{ok, media:.data.media, database:.data.database,
+    store:.data.store, consistency:.data.consistency}'
+
+docker exec "$CONTAINER" aiqiezi-server media-list --limit 5 | jq \
+  '{ok, total_matched:.data.total_matched, returned:.data.returned,
+    truncated:.data.truncated, tags:.data.tags}'
+
 docker exec "$CONTAINER" ls -la /run/aiqiezi
 ```
 
@@ -184,6 +192,8 @@ Expected:
 - `database.status` is `ok`;
 - `migrations.status` is `current`;
 - `healthcheck` returns `ok: true` with `checks.database: ok`;
+- `media-status --deep` returns `ok: true`; the consistency counters are all
+  zero for a healthy archive;
 - `enabled_clients` is unchanged;
 - `local_socket` is `ok`;
 - `/run/aiqiezi/local.sock` exists;

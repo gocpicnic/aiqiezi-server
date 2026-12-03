@@ -190,6 +190,9 @@ docker compose exec aiqiezi-server aiqiezi-server --version
 docker compose exec aiqiezi-server aiqiezi-server whoami
 docker compose exec aiqiezi-server aiqiezi-server status
 docker compose exec aiqiezi-server aiqiezi-server healthcheck
+docker compose exec aiqiezi-server aiqiezi-server media-status
+docker compose exec aiqiezi-server aiqiezi-server media-status --deep
+docker compose exec aiqiezi-server aiqiezi-server media-list --limit 20
 docker compose exec -it aiqiezi-server aiqiezi-server set-password
 docker compose exec aiqiezi-server aiqiezi-server shutdown
 ```
@@ -204,15 +207,35 @@ a separate one-off container and is only used for one-shot operations such as
 `shutdown` exits the process; with the Compose restart policy Docker may start
 it again. Use `docker compose stop aiqiezi-server` when it should stay stopped.
 
-`whoami`, `status`, `healthcheck`, `set-password`, `shutdown`, `migrate`, and
-`migrate-status` are implemented. `whoami` prints only the server EndpointId
-and requires an existing server key. Bootstrap login, `change-password`,
-Argon2id password storage, and the EndpointId firewall are implemented.
-`status` reports live database and migration state, and `healthcheck` fails
-when PostgreSQL is unreachable or migrations are pending. Media-storage fields
-still report `not_configured`. The client whitelist remains file-backed until
-Phase 3; the `client-add`, `client-list`, `client-disable`, `client-enable`,
-and `client-remove` commands are deferred until then.
+`whoami`, `status`, `healthcheck`, `media-status`, `media-list`,
+`set-password`, `shutdown`, `migrate`, and `migrate-status` are implemented.
+`whoami` prints only the server EndpointId and requires an existing server key.
+Bootstrap login, `change-password`, Argon2id password storage, and the EndpointId
+firewall are implemented. `status` reports live database and migration state,
+and `healthcheck` fails when PostgreSQL is unreachable or migrations are
+pending.
+
+`media-status` reports PostgreSQL asset counts, the download queue, tag counts,
+and media-store health. `--deep` also probes every tagged/stored blob and
+cross-checks completed assets for missing blobs, size mismatches, tags without
+assets, and stored blobs without a persistent `blob:` tag. The deep scan is
+O(number of tags and blobs), so use it for diagnostics rather than continuous
+monitoring. The iroh-blobs `FsStore` may create internal `auto-*` tags; use
+`store.blob_tags` for the persistent media-tag count.
+
+`media-list` is a local-only operator command that lists tag names, hashes,
+formats, blob status, and matching database asset status. It defaults to the
+`blob:` prefix and a limit of 50; use `--prefix ""` to include internal tags and
+`--limit` up to 1000. Detailed hash lists and the media path are not exposed
+through the authenticated JSON protocol.
+
+The authenticated JSON command `server-check` returns the same aggregate
+diagnostics without hash lists or filesystem paths. It accepts
+`{"deep": true}`. The CLI wrapper is planned for the next client milestone.
+
+The client whitelist remains file-backed until Phase 3; the `client-add`,
+`client-list`, `client-disable`, `client-enable`, and `client-remove` commands
+are deferred until then.
 
 The daemon owns all writes. Client whitelist changes take effect for subsequent
 connections without restarting the daemon.
@@ -386,7 +409,7 @@ the binary. Check it with:
 
 ```bash
 make version
-# aiqiezi-server 0.4.0 (build 20261203090323)
+# aiqiezi-server 0.5.0 (build 20261203095241)
 ```
 
 Run the daemon manually:
@@ -427,8 +450,8 @@ The build reads the manual semantic version from Cargo metadata and adds the
 UTC build timestamp, for example:
 
 ```text
-ghcr.io/gocpicnic/aiqiezi-server:v0.4.0
-ghcr.io/gocpicnic/aiqiezi-server:v0.4.0-20261203090323
+ghcr.io/gocpicnic/aiqiezi-server:v0.5.0
+ghcr.io/gocpicnic/aiqiezi-server:v0.5.0-20261203095241
 ```
 
 The build also tags the same image as:
@@ -521,7 +544,7 @@ foundation are implemented:
 - relay, DNS, and optional bind-address configuration
 - SIGINT/SIGTERM shutdown with router and endpoint cleanup
 - versioned JSON protocol envelopes in `aiqiezi-proto`
-- JSON Lines `server-info`, `status`, and `ping` commands over
+- JSON Lines `server-info`, `server-check`, `status`, and `ping` commands over
   `/aiqiezi-json/1`
 - bootstrap password login and `change-password` over `/aiqiezi-auth/1`
 - Argon2id password storage, must-change state, login rate limiting, and
@@ -529,7 +552,8 @@ foundation are implemented:
 - exclusive daemon instance lock
 - local Unix control socket with restrictive permissions
 - read-only `whoami` command for the server EndpointId
-- `status`, `healthcheck`, `set-password`, and `shutdown` admin commands
+- `status`, `healthcheck`, `media-status`, `media-list`, `set-password`, and
+  `shutdown` admin commands
 - PostgreSQL connection pool and explicit `migrate` / `migrate-status` commands
 - `clients` schema and repository groundwork
 - `assets` and `vfs_nodes` schema with hash deduplication and active-path
@@ -538,7 +562,8 @@ foundation are implemented:
   PostgreSQL-only import preflight
 - iroh-blobs media store, all-whitelist client-provider downloads, and the
   asynchronous `import` JSON command
-- persistent `blob:<hash>` tags and media-store health checks
+- persistent `blob:<hash>` tags, media-store health checks, and deep
+  asset/blob consistency diagnostics
 - database-aware `status` and `healthcheck`, including pending-migration refusal
 - Docker runtime image, Compose stack with PostgreSQL, and production
   deployment guide
