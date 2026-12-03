@@ -79,13 +79,20 @@ crates/aiqiezi-server/src/
 │   ├── status.rs
 │   ├── healthcheck.rs
 │   └── shutdown.rs
+├── db/                        # pool, migration status, repositories
+│   ├── mod.rs
+│   ├── clients.rs
+│   └── assets.rs
+├── media/                     # iroh-blobs store and downloader
+│   └── mod.rs
 ├── json_handler/
 │   ├── mod.rs                 # iroh JSON framing and handler only
 │   └── commands/                  # iroh JSON command handlers
 │       ├── mod.rs             # declarations and dispatch only
 │       ├── ping.rs
 │       ├── server_info.rs
-│       └── status.rs
+│       ├── status.rs
+│       └── import.rs
 ├── auth_handler/
 │   ├── mod.rs                 # auth ALPN framing and handler only
 │   └── commands/                  # auth command handlers
@@ -199,16 +206,42 @@ create table clients (
 create index clients_enabled_idx on clients(enabled);
 ```
 
+## Import protocol
+
+- The client is the iroh-blobs provider. It imports the local file into its
+  `FsStore` and keeps a `TempTag` alive while the server pulls the blob.
+- The server never accepts iroh-blobs push requests for import. It uses
+  `Downloader` against the EndpointId of the JSON connection.
+- One JSON `import` request handles one file or one folder. The client walks
+  directories and sends folders in pre-order before their files.
+- The server preflights content hash, blob completeness, and VFS path before
+  transferring anything.
+- Skip only when the path exists and points to the same content hash.
+- Content exists but the path is missing: register the VFS node without
+  transferring bytes.
+- Content is missing: download from the client, verify the BLAKE3 hash and
+  size, then insert metadata.
+- Same path with different content is a conflict. Do not silently replace or
+  duplicate the active VFS path.
+- `assets.content_hash` is unique; `vfs_nodes` has one active node per
+  `(parent, name)` and uses a partial unique index for soft deletion.
+- The client exits nonzero when any entry is a conflict or error.
+- Do not write VFS or transfer metadata on the client before the server
+  verifies the blob.
+
 ## Media storage rules
 
-- Store media in a content-addressed tree, for example:
-  `data/media/data/<hash>.data`.
-- Verify every uploaded file against its content hash.
+- Use an `iroh-blobs` `FsStore` rooted at `AIQIEZI_DATA_DIR/media`.
+- The resulting layout is content-addressed, for example
+  `media/data/<hash>.data`.
+- Verify every imported file against its content hash and size.
 - Preserve originals; generate thumbnails and previews separately.
 - Deduplicate identical content by hash.
 - Never modify an original in place.
 - Keep storage paths configurable; do not hardcode production paths.
-- Protect current data from garbage collection.
+- Protect current data from garbage collection with `blob:<hash>` tags.
+- Keep the store GC enabled; use temporary tags for in-flight imports.
+- Do not enable iroh-blobs push requests for imports.
 - Test restore, not just backup.
 
 ## Container startup rules
@@ -416,6 +449,12 @@ For Markdown use an HTML comment with the same content.
 - Unit-test protocol encoding, pagination, validation, and storage helpers.
 - Integration-test PostgreSQL migrations and repository queries against a
   disposable database.
+- Test import preflight for skip, register, upload, conflict, and missing
+  parents.
+- Test import path traversal and empty/control-character names.
+- Test asset deduplication, VFS name conflicts, and blob size mismatches.
+- Test the client-provider / server-downloader transport end to end.
+- Test that the server does not accept iroh-blobs push requests for import.
 - PostgreSQL integration tests are ignored by default so `cargo test` stays
   self-contained. Run them with `make test-db`; CI starts PostgreSQL and runs
   both the unit and integration test passes.

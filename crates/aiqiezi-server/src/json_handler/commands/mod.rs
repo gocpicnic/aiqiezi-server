@@ -6,19 +6,28 @@
 */
 
 use aiqiezi_proto::{error_codes, Request, Response};
+use iroh::EndpointId;
 
 use super::JsonState;
 
+mod import;
 mod ping;
 mod server_info;
 mod status;
 
-pub(super) fn dispatch(state: &JsonState, request: Request) -> Response {
+pub(super) async fn dispatch(
+    state: &JsonState,
+    remote_id: EndpointId,
+    request: Request,
+) -> Response {
     let request_id = request.request_id;
     match request.command.as_str() {
         "ping" => ping::handle(request_id),
         "server-info" => server_info::handle(state, request_id),
         "status" => status::handle(state, request_id),
+        aiqiezi_proto::COMMAND_IMPORT => {
+            import::handle(state, remote_id, request_id, &request.params).await
+        }
         _ => Response::error(
             request_id,
             error_codes::UNKNOWN_COMMAND,

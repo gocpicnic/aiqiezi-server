@@ -13,19 +13,21 @@ Last updated: 2026-12-03
 
 Completed: Phase 0, Phase 0B, Phase 1, Phase 1B daemon infrastructure
 (instance lock, local control socket, startup/shutdown ordering, and admin tests),
-Phase 1C bootstrap password authentication, and the Phase 2 PostgreSQL
-foundation (connection pool, migration workflow, `clients` schema, repository,
-and database-aware status/health checks).
+Phase 1C bootstrap password authentication, the Phase 2 PostgreSQL foundation
+(connection pool, migration workflow, `clients` schema, repository, and
+database-aware status/health checks), and Phase 2.4 asset/VFS metadata plus the
+client-provider import command.
 
 Docker runtime image, Compose stack, entrypoint, and manual build/push/save
 workflow are implemented ahead of the main phase order. Docker image tags use
 the Cargo package version plus a `YYYYMMDDHHMMSS` UTC build timestamp. CI image
 publishing is still deferred.
 
-Deferred: Phase 2.4 domain schema and non-client repositories; Phase 3
-PostgreSQL-backed whitelist authorization; media storage and asset APIs.
+Deferred: remaining Phase 2.4 tables (`meta_entries`, `asset_search`,
+`upload_sessions`, `media_jobs`), thumbnails/search/read APIs, the Phase 3
+PostgreSQL whitelist, and a persistent import queue.
 
-Next: Phase 2.4 domain schema and Phase 3 whitelist authorization.
+Next: remaining Phase 2.4 tables and Phase 3 whitelist authorization.
 
 ## Purpose
 
@@ -632,6 +634,9 @@ authorization source.
 
 ### Step 2.4 — Domain schema
 
+Status: `assets` and `vfs_nodes` are implemented. `meta_entries`,
+`asset_search`, `upload_sessions`, and `media_jobs` remain deferred.
+
 Create migrations for:
 
 ```text
@@ -657,11 +662,36 @@ unique constraint:
 
 ```sql
 create unique index vfs_nodes_parent_name_active
-on vfs_nodes(parent_id, name)
+on vfs_nodes (
+    coalesce(parent_id, '00000000-0000-0000-0000-000000000000'::uuid),
+    name
+)
 where deleted = false;
 ```
 
-This allows deleting and re-importing the same path.
+This allows deleting and re-importing the same path while keeping root paths
+unique.
+
+### Step 2.4a — Import command
+
+Implemented:
+
+- `import` JSON command for one file or one folder per request;
+- client-provider / server-`Downloader` transfer;
+- preflight actions `skip`, `register`, `upload`, `conflict`, and
+  `parent_missing`;
+- content-hash deduplication in `assets`;
+- active-path uniqueness in `vfs_nodes`;
+- persistent `blob:<hash>` tags and media-store health checks;
+- server tests for skip, register, upload decisions, conflicts, paths, and the
+  downloader transport.
+
+Deferred:
+
+- persistent import queue and status;
+- parallel imports;
+- thumbnails, EXIF, and metadata extraction;
+- `import-dir` batching at the server API level.
 
 ### Step 2.5 — Repository layer
 
@@ -1209,12 +1239,15 @@ Implemented:
   EndpointId firewall;
 - Phase 2.1-2.3 — PostgreSQL connection pool, migration workflow, `clients`
   schema, database-aware status/health checks, and the clients repository;
+- Phase 2.4a — `assets`/`vfs_nodes` schema, client-provider import, server
+  `Downloader`, persistent blob tags, and import tests;
 - Docker runtime image, Compose stack, and deployment documentation.
 
 Not implemented yet:
 
-- Phase 2.4 domain schema and asset/folder repositories;
+- remaining Phase 2.4 tables (`meta_entries`, `asset_search`,
+  `upload_sessions`, `media_jobs`);
 - Phase 3 PostgreSQL-backed client whitelist administration;
-- media storage, iroh-blobs, asset metadata, and read APIs.
+- thumbnails, search, read APIs, and a persistent import queue.
 
-Next: Phase 2.4 domain schema and Phase 3 whitelist authorization.
+Next: remaining Phase 2.4 tables and Phase 3 whitelist authorization.

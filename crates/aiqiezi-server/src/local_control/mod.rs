@@ -18,6 +18,7 @@ use tracing::{info, warn};
 use crate::auth::AuthState;
 use crate::db::Database;
 use crate::lock::create_runtime_dir;
+use crate::media::MediaStore;
 use crate::shutdown::Shutdown;
 
 pub mod client;
@@ -30,6 +31,7 @@ pub struct LocalState {
     pub shutdown: Shutdown,
     pub auth: AuthState,
     pub db: Option<Database>,
+    pub media: Option<MediaStore>,
 }
 
 impl LocalState {
@@ -38,6 +40,7 @@ impl LocalState {
         shutdown: Shutdown,
         auth: AuthState,
         db: Option<Database>,
+        media: Option<MediaStore>,
     ) -> Self {
         Self {
             endpoint_id,
@@ -45,6 +48,7 @@ impl LocalState {
             shutdown,
             auth,
             db,
+            media,
         }
     }
 }
@@ -211,6 +215,7 @@ pub(crate) mod test_support {
                 shutdown: Shutdown::new(),
                 auth,
                 db: None,
+                media: None,
             },
             auth_dir,
         )

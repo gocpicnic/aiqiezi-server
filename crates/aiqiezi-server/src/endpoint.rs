@@ -20,8 +20,10 @@ use url::Url;
 use crate::auth::AuthState;
 use crate::auth_handler::AuthHandler;
 use crate::config::Config;
+use crate::db::Database;
 use crate::firewall::AuthHooks;
 use crate::json_handler::JsonHandler;
+use crate::media::MediaStore;
 
 /// Load the persistent endpoint key without creating one.
 pub fn load_key(config: &Config) -> anyhow::Result<SecretKey> {
@@ -219,8 +221,12 @@ impl RunningEndpoint {
     }
 }
 
-/// Start the iroh endpoint, auth handler, and JSON handler.
-pub async fn start(config: &Config) -> anyhow::Result<RunningEndpoint> {
+/// Start the iroh endpoint, auth handler, JSON handler, and blob service.
+pub async fn start(
+    config: &Config,
+    db: Option<Database>,
+    media: MediaStore,
+) -> anyhow::Result<RunningEndpoint> {
     let auth =
         AuthState::load_or_initialize(&config.keys_dir, config.bootstrap_password.as_deref())?;
     let key = load_or_create_key(config)?;
@@ -230,17 +236,20 @@ pub async fn start(config: &Config) -> anyhow::Result<RunningEndpoint> {
     save_endpoint_ticket(config, &endpoint)?;
     info!("endpoint ticket saved");
 
-    let handler = JsonHandler::new(endpoint.clone());
+    let handler = JsonHandler::new(endpoint.clone(), db, Some(media.clone()));
     let auth_handler = AuthHandler::new(auth.clone());
+    let blobs = media.protocol();
     let router = iroh::protocol::Router::builder(endpoint.clone())
         .accept(ALPN_AUTH, auth_handler)
         .accept(ALPN_JSON, handler)
+        .accept(iroh_blobs::ALPN, blobs)
         .spawn();
 
     info!(
-        "listening on ALPNs {:?} and {:?}",
+        "listening on ALPNs {:?}, {:?}, and {:?}",
         String::from_utf8_lossy(ALPN_AUTH),
-        String::from_utf8_lossy(ALPN_JSON)
+        String::from_utf8_lossy(ALPN_JSON),
+        String::from_utf8_lossy(iroh_blobs::ALPN)
     );
     Ok(RunningEndpoint {
         endpoint,
@@ -359,7 +368,10 @@ mod tests {
                 .unwrap();
             let router = Router::builder(server_endpoint.clone())
                 .accept(ALPN_AUTH, AuthHandler::new(auth.clone()))
-                .accept(ALPN_JSON, JsonHandler::new(server_endpoint.clone()))
+                .accept(
+                    ALPN_JSON,
+                    JsonHandler::new(server_endpoint.clone(), None, None),
+                )
                 .spawn();
 
             let client = test_endpoint().await;

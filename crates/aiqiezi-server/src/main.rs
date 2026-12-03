@@ -18,6 +18,7 @@ mod json_handler;
 mod local_control;
 mod lock;
 mod logging;
+mod media;
 mod shutdown;
 mod version;
 

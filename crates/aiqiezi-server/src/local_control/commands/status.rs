@@ -13,6 +13,7 @@ use crate::version;
 
 pub(super) async fn handle(state: &LocalState, request_id: Option<String>) -> Response {
     let (database, migrations) = db_fields(state).await;
+    let media_storage = media_field(state).await;
 
     Response::success(
         request_id,
@@ -24,7 +25,7 @@ pub(super) async fn handle(state: &LocalState, request_id: Option<String>) -> Re
             "uptime_secs": state.started.elapsed().as_secs(),
             "database": database,
             "migrations": migrations,
-            "media_storage": {"status": "not_configured"},
+            "media_storage": media_storage,
             "auth": {
                 "mode": "password",
                 "password_change_required": state.auth.must_change_password(),
@@ -33,6 +34,13 @@ pub(super) async fn handle(state: &LocalState, request_id: Option<String>) -> Re
             "enabled_clients": state.auth.client_count(),
         }),
     )
+}
+
+async fn media_field(state: &LocalState) -> Value {
+    match state.media.as_ref() {
+        Some(media) => json!({"status": media.check().await.as_str()}),
+        None => json!({"status": "not_configured"}),
+    }
 }
 
 async fn db_fields(state: &LocalState) -> (Value, Value) {
@@ -70,6 +78,7 @@ mod tests {
         let data = response.data.unwrap();
         assert_eq!(data["endpoint_id"], state.endpoint_id.to_string());
         assert_eq!(data["database"]["status"], "not_configured");
+        assert_eq!(data["media_storage"]["status"], "not_configured");
         assert_eq!(data["auth"]["mode"], "password");
         assert_eq!(data["auth"]["password_change_required"], true);
         assert_eq!(data["auth"]["enabled_clients"], 0);

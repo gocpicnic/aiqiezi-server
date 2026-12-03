@@ -1,0 +1,974 @@
+/*
+  crates/aiqiezi-server/src/json_handler/commands/import.rs
+  Copyright 2026 aiqiezi. All rights reserved.
+  Use of this source code is governed by the AGPL-3.0
+  license that can be found in the LICENSE file.
+*/
+
+use std::str::FromStr;
+
+use aiqiezi_proto::{error_codes, ImportAction, ImportKind, ImportParams, ImportResult, Response};
+use iroh::EndpointId;
+use iroh_blobs::Hash;
+use serde_json::Value;
+use sqlx::types::chrono::{DateTime, Utc};
+use uuid::Uuid;
+
+use crate::db::assets::{AssetRecord, FolderResolution, VfsNodeRecord};
+use crate::db::Database;
+use crate::json_handler::JsonState;
+use crate::media::MediaStore;
+
+pub(super) async fn handle(
+    state: &JsonState,
+    remote_id: EndpointId,
+    request_id: Option<String>,
+    params: &Value,
+) -> Response {
+    let params: ImportParams = match serde_json::from_value(params.clone()) {
+        Ok(params) => params,
+        Err(error) => return invalid(request_id, format!("invalid import parameters: {error}")),
+    };
+
+    let Some(db) = state.db.as_ref() else {
+        return Response::error(
+            request_id,
+            error_codes::DATABASE_UNAVAILABLE,
+            "database is not available",
+        );
+    };
+    let Some(media) = state.media.as_ref() else {
+        return Response::error(
+            request_id,
+            error_codes::STORAGE_UNAVAILABLE,
+            "media storage is not available",
+        );
+    };
+
+    let (parent_components, name) = match split_path(&params.path, params.kind) {
+        Ok(parts) => parts,
+        Err(message) => return invalid(request_id, message),
+    };
+    let normalized_path = if parent_components.is_empty() {
+        format!("/{name}")
+    } else {
+        format!("/{}/{}", parent_components.join("/"), name)
+    };
+
+    let parent_id = match db.resolve_folder_path(&parent_components).await {
+        Ok(FolderResolution::Found(parent)) => parent,
+        Ok(FolderResolution::Missing) => {
+            return result(
+                request_id,
+                ImportResult {
+                    action: ImportAction::ParentMissing,
+                    executed: false,
+                    transferred: false,
+                    path: normalized_path,
+                    asset_id: None,
+                    vfs_node_id: None,
+                    content_hash: None,
+                    size_bytes: None,
+                    existing_content_hash: None,
+                    message: Some("parent folder does not exist".to_string()),
+                },
+            );
+        }
+        Ok(FolderResolution::NotFolder) => {
+            return result(
+                request_id,
+                ImportResult {
+                    action: ImportAction::Conflict,
+                    executed: false,
+                    transferred: false,
+                    path: normalized_path,
+                    asset_id: None,
+                    vfs_node_id: None,
+                    content_hash: None,
+                    size_bytes: None,
+                    existing_content_hash: None,
+                    message: Some("a path component is not a folder".to_string()),
+                },
+            );
+        }
+        Err(error) => return internal(request_id, error),
+    };
+
+    let existing = match db.find_vfs_child(parent_id, &name).await {
+        Ok(existing) => existing,
+        Err(error) => return internal(request_id, error),
+    };
+
+    match params.kind {
+        ImportKind::Folder => {
+            import_folder(
+                db,
+                parent_id,
+                &name,
+                normalized_path,
+                existing,
+                &params,
+                request_id,
+            )
+            .await
+        }
+        ImportKind::File => {
+            import_file(
+                state,
+                db,
+                media,
+                remote_id,
+                parent_id,
+                &name,
+                normalized_path,
+                existing,
+                &params,
+                request_id,
+            )
+            .await
+        }
+    }
+}
+
+async fn import_folder(
+    db: &Database,
+    parent_id: Option<Uuid>,
+    name: &str,
+    path: String,
+    existing: Option<VfsNodeRecord>,
+    params: &ImportParams,
+    request_id: Option<String>,
+) -> Response {
+    if let Some(node) = existing {
+        return if node.kind == "folder" {
+            result(
+                request_id,
+                ImportResult {
+                    action: ImportAction::Skip,
+                    executed: false,
+                    transferred: false,
+                    path,
+                    asset_id: None,
+                    vfs_node_id: Some(node.id.to_string()),
+                    content_hash: None,
+                    size_bytes: None,
+                    existing_content_hash: None,
+                    message: None,
+                },
+            )
+        } else {
+            folder_conflict(request_id, path, &node)
+        };
+    }
+
+    if params.check_only {
+        return result(
+            request_id,
+            ImportResult {
+                action: ImportAction::Create,
+                executed: false,
+                transferred: false,
+                path,
+                asset_id: None,
+                vfs_node_id: None,
+                content_hash: None,
+                size_bytes: None,
+                existing_content_hash: None,
+                message: None,
+            },
+        );
+    }
+
+    let source_created_at = timestamp_ms(params.source_created_at_ms);
+    let source_modified_at = timestamp_ms(params.source_modified_at_ms);
+    match db
+        .insert_folder(parent_id, name, source_created_at, source_modified_at)
+        .await
+    {
+        Ok(Some(node)) => result(
+            request_id,
+            ImportResult {
+                action: ImportAction::Create,
+                executed: true,
+                transferred: false,
+                path,
+                asset_id: None,
+                vfs_node_id: Some(node.id.to_string()),
+                content_hash: None,
+                size_bytes: None,
+                existing_content_hash: None,
+                message: None,
+            },
+        ),
+        Ok(None) => match db.find_vfs_child(parent_id, name).await {
+            Ok(Some(node)) if node.kind == "folder" => result(
+                request_id,
+                ImportResult {
+                    action: ImportAction::Skip,
+                    executed: false,
+                    transferred: false,
+                    path,
+                    asset_id: None,
+                    vfs_node_id: Some(node.id.to_string()),
+                    content_hash: None,
+                    size_bytes: None,
+                    existing_content_hash: None,
+                    message: Some("folder was created concurrently".to_string()),
+                },
+            ),
+            Ok(Some(node)) => folder_conflict(request_id, path, &node),
+            Ok(None) => internal_message(request_id, "folder disappeared after conflict"),
+            Err(error) => internal(request_id, error),
+        },
+        Err(error) => internal(request_id, error),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn import_file(
+    state: &JsonState,
+    db: &Database,
+    media: &MediaStore,
+    remote_id: EndpointId,
+    parent_id: Option<Uuid>,
+    name: &str,
+    path: String,
+    existing: Option<VfsNodeRecord>,
+    params: &ImportParams,
+    request_id: Option<String>,
+) -> Response {
+    let hash = match params
+        .content_hash
+        .as_deref()
+        .ok_or_else(|| "file import requires content_hash".to_string())
+        .and_then(|value| Hash::from_str(value).map_err(|_| "invalid content_hash".to_string()))
+    {
+        Ok(hash) => hash,
+        Err(message) => return invalid(request_id, message),
+    };
+    let size = match params
+        .size_bytes
+        .ok_or_else(|| "file import requires size_bytes".to_string())
+    {
+        Ok(size) => size,
+        Err(message) => return invalid(request_id, message),
+    };
+    let size_i64 = match i64::try_from(size) {
+        Ok(size) => size,
+        Err(_) => return invalid(request_id, "size_bytes is too large"),
+    };
+    let mime_type = match validated_mime(params.mime_type.as_deref()) {
+        Ok(mime) => mime,
+        Err(message) => return invalid(request_id, message),
+    };
+    let source_created_at = timestamp_ms(params.source_created_at_ms);
+    let source_modified_at = timestamp_ms(params.source_modified_at_ms);
+    let hash_bytes = hash.as_bytes();
+
+    if let Some(node) = existing {
+        if node.kind != "file" {
+            return folder_conflict(request_id, path, &node);
+        }
+        let Some(asset_id) = node.asset_id else {
+            return internal_message(request_id, "file node has no asset");
+        };
+        let asset = match db.find_asset_by_id(asset_id).await {
+            Ok(Some(asset)) => asset,
+            Ok(None) => {
+                return internal_message(request_id, "file node references a missing asset")
+            }
+            Err(error) => return internal(request_id, error),
+        };
+        if asset.content_hash.as_slice() != hash_bytes {
+            return conflict_with_asset(request_id, path, &node, &asset);
+        }
+        if asset.size_bytes != size_i64 {
+            return conflict_with_asset(request_id, path, &node, &asset);
+        }
+
+        let existing_blob_size = match media.complete_size(hash).await {
+            Ok(size) => size,
+            Err(error) => return storage_error(request_id, error),
+        };
+        if let Some(actual) = existing_blob_size {
+            if actual != size {
+                return conflict(
+                    request_id,
+                    path,
+                    format!("blob size mismatch: expected {size}, got {actual}"),
+                );
+            }
+            return result(
+                request_id,
+                ImportResult {
+                    action: ImportAction::Skip,
+                    executed: false,
+                    transferred: false,
+                    path,
+                    asset_id: Some(asset.id.to_string()),
+                    vfs_node_id: Some(node.id.to_string()),
+                    content_hash: Some(hash.to_hex()),
+                    size_bytes: Some(size),
+                    existing_content_hash: Some(hash.to_hex()),
+                    message: None,
+                },
+            );
+        }
+
+        if params.check_only {
+            return result(
+                request_id,
+                ImportResult {
+                    action: ImportAction::Upload,
+                    executed: false,
+                    transferred: false,
+                    path,
+                    asset_id: Some(asset.id.to_string()),
+                    vfs_node_id: Some(node.id.to_string()),
+                    content_hash: Some(hash.to_hex()),
+                    size_bytes: Some(size),
+                    existing_content_hash: Some(hash.to_hex()),
+                    message: Some("blob is missing from media storage".to_string()),
+                },
+            );
+        }
+
+        let Some(endpoint) = state.endpoint.as_ref() else {
+            return Response::error(
+                request_id,
+                error_codes::ENDPOINT_UNAVAILABLE,
+                "server endpoint is not available",
+            );
+        };
+        if let Err(error) = media.download_from(endpoint, hash, remote_id).await {
+            return storage_error(request_id, error);
+        }
+        if let Err(error) = media.verify_blob(hash, size).await {
+            return storage_error(request_id, error);
+        }
+        if let Err(error) = media.ensure_tag(hash).await {
+            return storage_error(request_id, error);
+        }
+        return result(
+            request_id,
+            ImportResult {
+                action: ImportAction::Upload,
+                executed: true,
+                transferred: true,
+                path,
+                asset_id: Some(asset.id.to_string()),
+                vfs_node_id: Some(node.id.to_string()),
+                content_hash: Some(hash.to_hex()),
+                size_bytes: Some(size),
+                existing_content_hash: Some(hash.to_hex()),
+                message: Some("blob was missing and has been downloaded".to_string()),
+            },
+        );
+    }
+
+    let asset = match db.find_asset_by_hash(hash_bytes).await {
+        Ok(asset) => asset,
+        Err(error) => return internal(request_id, error),
+    };
+    let blob_size = match media.complete_size(hash).await {
+        Ok(size) => size,
+        Err(error) => return storage_error(request_id, error),
+    };
+    if let Some(actual) = blob_size {
+        if actual != size {
+            return invalid(
+                request_id,
+                format!("size_bytes does not match media storage: expected {size}, got {actual}"),
+            );
+        }
+    }
+    if let Some(asset) = asset.as_ref() {
+        if asset.size_bytes != size_i64 {
+            return invalid(
+                request_id,
+                format!(
+                    "size_bytes does not match the existing asset: expected {}, got {size}",
+                    asset.size_bytes
+                ),
+            );
+        }
+    }
+
+    let content_ready = blob_size.is_some();
+    if params.check_only {
+        return result(
+            request_id,
+            ImportResult {
+                action: if content_ready {
+                    ImportAction::Register
+                } else {
+                    ImportAction::Upload
+                },
+                executed: false,
+                transferred: false,
+                path,
+                asset_id: asset.as_ref().map(|asset| asset.id.to_string()),
+                vfs_node_id: None,
+                content_hash: Some(hash.to_hex()),
+                size_bytes: Some(size),
+                existing_content_hash: Some(hash.to_hex()),
+                message: None,
+            },
+        );
+    }
+
+    if content_ready {
+        if let Err(error) = media.ensure_tag(hash).await {
+            return storage_error(request_id, error);
+        }
+        let asset = match db
+            .upsert_asset(hash_bytes, size_i64, mime_type, remote_id.as_bytes())
+            .await
+        {
+            Ok((asset, _)) => asset,
+            Err(error) => return conflict(request_id, path, error.to_string()),
+        };
+        return insert_file_result(
+            db,
+            parent_id,
+            name,
+            path,
+            asset,
+            source_created_at,
+            source_modified_at,
+            ImportAction::Register,
+            false,
+            request_id,
+        )
+        .await;
+    }
+
+    let Some(endpoint) = state.endpoint.as_ref() else {
+        return Response::error(
+            request_id,
+            error_codes::ENDPOINT_UNAVAILABLE,
+            "server endpoint is not available",
+        );
+    };
+    if let Err(error) = media.download_from(endpoint, hash, remote_id).await {
+        return storage_error(request_id, error);
+    }
+    if let Err(error) = media.verify_blob(hash, size).await {
+        return storage_error(request_id, error);
+    }
+    if let Err(error) = media.ensure_tag(hash).await {
+        return storage_error(request_id, error);
+    }
+    let asset = match db
+        .upsert_asset(hash_bytes, size_i64, mime_type, remote_id.as_bytes())
+        .await
+    {
+        Ok((asset, _)) => asset,
+        Err(error) => return conflict(request_id, path, error.to_string()),
+    };
+    insert_file_result(
+        db,
+        parent_id,
+        name,
+        path,
+        asset,
+        source_created_at,
+        source_modified_at,
+        ImportAction::Upload,
+        true,
+        request_id,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn insert_file_result(
+    db: &Database,
+    parent_id: Option<Uuid>,
+    name: &str,
+    path: String,
+    asset: AssetRecord,
+    source_created_at: Option<DateTime<Utc>>,
+    source_modified_at: Option<DateTime<Utc>>,
+    action: ImportAction,
+    transferred: bool,
+    request_id: Option<String>,
+) -> Response {
+    match db
+        .insert_file(
+            parent_id,
+            name,
+            asset.id,
+            source_created_at,
+            source_modified_at,
+        )
+        .await
+    {
+        Ok(Some(node)) => result(
+            request_id,
+            ImportResult {
+                action,
+                executed: true,
+                transferred,
+                path,
+                asset_id: Some(asset.id.to_string()),
+                vfs_node_id: Some(node.id.to_string()),
+                content_hash: Some(hash_hex(&asset.content_hash)),
+                size_bytes: u64::try_from(asset.size_bytes).ok(),
+                existing_content_hash: Some(hash_hex(&asset.content_hash)),
+                message: None,
+            },
+        ),
+        Ok(None) => match db.find_vfs_child(parent_id, name).await {
+            Ok(Some(node)) if node.kind == "file" && node.asset_id == Some(asset.id) => result(
+                request_id,
+                ImportResult {
+                    action: ImportAction::Skip,
+                    executed: false,
+                    transferred,
+                    path,
+                    asset_id: Some(asset.id.to_string()),
+                    vfs_node_id: Some(node.id.to_string()),
+                    content_hash: Some(hash_hex(&asset.content_hash)),
+                    size_bytes: u64::try_from(asset.size_bytes).ok(),
+                    existing_content_hash: Some(hash_hex(&asset.content_hash)),
+                    message: Some("path was created concurrently".to_string()),
+                },
+            ),
+            Ok(Some(node)) => folder_conflict(request_id, path, &node),
+            Ok(None) => internal_message(request_id, "file path disappeared after conflict"),
+            Err(error) => internal(request_id, error),
+        },
+        Err(error) => internal(request_id, error),
+    }
+}
+
+fn split_path(path: &str, kind: ImportKind) -> Result<(Vec<String>, String), String> {
+    if !path.starts_with('/') {
+        return Err("path must start with /".to_string());
+    }
+    let trimmed = path.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Err("the VFS root cannot be imported".to_string());
+    }
+    let mut components = Vec::new();
+    for component in trimmed.split('/').skip(1) {
+        validate_component(component)?;
+        components.push(component.to_string());
+    }
+    if components.is_empty() {
+        return Err("path has no components".to_string());
+    }
+    let name = components.pop().expect("non-empty components");
+    if kind == ImportKind::Folder && name.is_empty() {
+        return Err("folder name is empty".to_string());
+    }
+    Ok((components, name))
+}
+
+fn validate_component(component: &str) -> Result<(), String> {
+    if component.is_empty() {
+        return Err("path contains an empty component".to_string());
+    }
+    if component == "." || component == ".." {
+        return Err("path contains . or ..".to_string());
+    }
+    if component.contains('/') || component.contains('\\') {
+        return Err("path component contains a separator".to_string());
+    }
+    if component.chars().any(|c| c.is_control()) {
+        return Err("path component contains a control character".to_string());
+    }
+    if component.len() > 255 {
+        return Err("path component is longer than 255 bytes".to_string());
+    }
+    Ok(())
+}
+
+fn validated_mime(mime: Option<&str>) -> Result<Option<&str>, String> {
+    let Some(mime) = mime.map(str::trim).filter(|mime| !mime.is_empty()) else {
+        return Ok(None);
+    };
+    if mime.len() > 255 {
+        return Err("mime_type is longer than 255 bytes".to_string());
+    }
+    if mime.chars().any(|c| c.is_control()) {
+        return Err("mime_type contains a control character".to_string());
+    }
+    Ok(Some(mime))
+}
+
+fn timestamp_ms(value: Option<i64>) -> Option<DateTime<Utc>> {
+    value.and_then(DateTime::<Utc>::from_timestamp_millis)
+}
+
+fn hash_hex(bytes: &[u8]) -> String {
+    let array: [u8; 32] = bytes
+        .try_into()
+        .expect("database hash columns are constrained to 32 bytes");
+    Hash::from_bytes(array).to_hex()
+}
+
+fn folder_conflict(request_id: Option<String>, path: String, node: &VfsNodeRecord) -> Response {
+    result(
+        request_id,
+        ImportResult {
+            action: ImportAction::Conflict,
+            executed: false,
+            transferred: false,
+            path,
+            asset_id: None,
+            vfs_node_id: Some(node.id.to_string()),
+            content_hash: None,
+            size_bytes: None,
+            existing_content_hash: None,
+            message: Some(format!("path exists as a {}", node.kind)),
+        },
+    )
+}
+
+fn conflict_with_asset(
+    request_id: Option<String>,
+    path: String,
+    node: &VfsNodeRecord,
+    asset: &AssetRecord,
+) -> Response {
+    result(
+        request_id,
+        ImportResult {
+            action: ImportAction::Conflict,
+            executed: false,
+            transferred: false,
+            path,
+            asset_id: Some(asset.id.to_string()),
+            vfs_node_id: Some(node.id.to_string()),
+            content_hash: None,
+            size_bytes: None,
+            existing_content_hash: Some(hash_hex(&asset.content_hash)),
+            message: Some("path already contains different content".to_string()),
+        },
+    )
+}
+
+fn conflict(request_id: Option<String>, path: String, message: String) -> Response {
+    result(
+        request_id,
+        ImportResult {
+            action: ImportAction::Conflict,
+            executed: false,
+            transferred: false,
+            path,
+            asset_id: None,
+            vfs_node_id: None,
+            content_hash: None,
+            size_bytes: None,
+            existing_content_hash: None,
+            message: Some(message),
+        },
+    )
+}
+
+fn result(request_id: Option<String>, result: ImportResult) -> Response {
+    match serde_json::to_value(result) {
+        Ok(data) => Response::success(request_id, data),
+        Err(error) => internal_message(request_id, format!("encode import result: {error}")),
+    }
+}
+
+fn invalid(request_id: Option<String>, message: impl Into<String>) -> Response {
+    Response::error(request_id, error_codes::INVALID_REQUEST, message)
+}
+
+fn internal(request_id: Option<String>, error: anyhow::Error) -> Response {
+    tracing::warn!("import failed: {error:#}");
+    Response::error(
+        request_id,
+        error_codes::INTERNAL,
+        format!("import failed: {error:#}"),
+    )
+}
+
+fn internal_message(request_id: Option<String>, message: impl Into<String>) -> Response {
+    let message = message.into();
+    tracing::warn!("import failed: {message}");
+    Response::error(request_id, error_codes::INTERNAL, message)
+}
+
+fn storage_error(request_id: Option<String>, error: anyhow::Error) -> Response {
+    tracing::warn!("import media operation failed: {error:#}");
+    Response::error(
+        request_id,
+        error_codes::STORAGE_UNAVAILABLE,
+        format!("media storage operation failed: {error:#}"),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::handle;
+    use crate::db::Database;
+    use crate::json_handler::JsonState;
+    use crate::media::MediaStore;
+    use aiqiezi_proto::{error_codes, ImportAction, ImportKind, ImportParams, ImportResult};
+    use iroh::SecretKey;
+    use iroh_blobs::Hash;
+    use serde_json::Value;
+    use sqlx::PgPool;
+    use std::time::Instant;
+
+    async fn state(pool: PgPool) -> (JsonState, Database, tempfile::TempDir) {
+        let media_dir = tempfile::tempdir().unwrap();
+        let media = MediaStore::load(media_dir.path()).await.unwrap();
+        let db = Database::from_pool(pool);
+        let state = JsonState {
+            endpoint_id: SecretKey::generate().public(),
+            started: Instant::now(),
+            db: Some(db.clone()),
+            media: Some(media),
+            endpoint: None,
+        };
+        (state, db, media_dir)
+    }
+
+    fn file_params(hash: &Hash, size: u64, path: &str, check: bool) -> Value {
+        serde_json::to_value(ImportParams {
+            kind: ImportKind::File,
+            path: path.to_string(),
+            content_hash: Some(hash.to_hex()),
+            size_bytes: Some(size),
+            mime_type: Some("text/plain".to_string()),
+            source_created_at_ms: None,
+            source_modified_at_ms: None,
+            check_only: check,
+        })
+        .unwrap()
+    }
+
+    fn folder_params(path: &str, check: bool) -> Value {
+        serde_json::to_value(ImportParams {
+            kind: ImportKind::Folder,
+            path: path.to_string(),
+            content_hash: None,
+            size_bytes: None,
+            mime_type: None,
+            source_created_at_ms: None,
+            source_modified_at_ms: None,
+            check_only: check,
+        })
+        .unwrap()
+    }
+
+    fn owner() -> iroh::EndpointId {
+        SecretKey::generate().public()
+    }
+
+    fn result(response: aiqiezi_proto::Response) -> ImportResult {
+        assert!(response.ok, "{:?}", response.error);
+        serde_json::from_value(response.data.unwrap()).unwrap()
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore = "requires PostgreSQL; run `make test-db`"]
+    async fn registers_existing_blob_then_skips(pool: PgPool) {
+        let (state, db, _dir) = state(pool).await;
+        let media = state.media.as_ref().unwrap();
+        let tag = media.store().blobs().add_slice(b"hello").await.unwrap();
+        let params = file_params(&tag.hash, 5, "/photo.txt", false);
+        let remote = owner();
+
+        let first = result(handle(&state, remote, Some("1".to_string()), &params).await);
+        assert_eq!(first.action, ImportAction::Register);
+        assert!(first.executed);
+        assert!(!first.transferred);
+        assert!(first.asset_id.is_some());
+        assert!(first.vfs_node_id.is_some());
+
+        let node = db.find_vfs_child(None, "photo.txt").await.unwrap().unwrap();
+        assert_eq!(node.kind, "file");
+
+        let second = result(handle(&state, remote, Some("2".to_string()), &params).await);
+        assert_eq!(second.action, ImportAction::Skip);
+        assert!(!second.executed);
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore = "requires PostgreSQL; run `make test-db`"]
+    async fn check_only_does_not_write(pool: PgPool) {
+        let (state, db, _dir) = state(pool).await;
+        let media = state.media.as_ref().unwrap();
+        let tag = media.store().blobs().add_slice(b"hello").await.unwrap();
+        let params = file_params(&tag.hash, 5, "/photo.txt", true);
+
+        let checked = result(handle(&state, owner(), Some("1".to_string()), &params).await);
+        assert_eq!(checked.action, ImportAction::Register);
+        assert!(!checked.executed);
+        assert!(db
+            .find_vfs_child(None, "photo.txt")
+            .await
+            .unwrap()
+            .is_none());
+        assert!(db
+            .find_asset_by_hash(tag.hash.as_bytes())
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore = "requires PostgreSQL; run `make test-db`"]
+    async fn reports_upload_when_blob_is_absent(pool: PgPool) {
+        let (state, _db, _dir) = state(pool).await;
+        let hash = Hash::new(b"not on the server");
+        let params = file_params(&hash, 18, "/photo.txt", true);
+
+        let checked = result(handle(&state, owner(), Some("1".to_string()), &params).await);
+        assert_eq!(checked.action, ImportAction::Upload);
+        assert!(!checked.executed);
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore = "requires PostgreSQL; run `make test-db`"]
+    async fn conflicts_on_different_content_at_the_same_path(pool: PgPool) {
+        let (state, _db, _dir) = state(pool).await;
+        let media = state.media.as_ref().unwrap();
+        let first_tag = media.store().blobs().add_slice(b"first").await.unwrap();
+        let second_tag = media.store().blobs().add_slice(b"second").await.unwrap();
+        let remote = owner();
+
+        let first = result(
+            handle(
+                &state,
+                remote,
+                Some("1".to_string()),
+                &file_params(&first_tag.hash, 5, "/photo.txt", false),
+            )
+            .await,
+        );
+        assert_eq!(first.action, ImportAction::Register);
+
+        let conflict = result(
+            handle(
+                &state,
+                remote,
+                Some("2".to_string()),
+                &file_params(&second_tag.hash, 6, "/photo.txt", false),
+            )
+            .await,
+        );
+        assert_eq!(conflict.action, ImportAction::Conflict);
+        assert_eq!(
+            conflict.existing_content_hash.as_deref(),
+            Some(first_tag.hash.to_hex().as_str())
+        );
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore = "requires PostgreSQL; run `make test-db`"]
+    async fn folder_create_skip_and_conflict(pool: PgPool) {
+        let (state, _db, _dir) = state(pool).await;
+        let remote = owner();
+
+        let created = result(
+            handle(
+                &state,
+                remote,
+                Some("1".to_string()),
+                &folder_params("/2024", false),
+            )
+            .await,
+        );
+        assert_eq!(created.action, ImportAction::Create);
+        assert!(created.executed);
+
+        let skipped = result(
+            handle(
+                &state,
+                remote,
+                Some("2".to_string()),
+                &folder_params("/2024", false),
+            )
+            .await,
+        );
+        assert_eq!(skipped.action, ImportAction::Skip);
+
+        let conflict = result(
+            handle(
+                &state,
+                remote,
+                Some("3".to_string()),
+                &file_params(&Hash::new(b"x"), 1, "/2024", true),
+            )
+            .await,
+        );
+        assert_eq!(conflict.action, ImportAction::Conflict);
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore = "requires PostgreSQL; run `make test-db`"]
+    async fn reports_missing_parent(pool: PgPool) {
+        let (state, _db, _dir) = state(pool).await;
+        let hash = Hash::new(b"content");
+        let response = handle(
+            &state,
+            owner(),
+            Some("1".to_string()),
+            &file_params(&hash, 7, "/missing/photo.txt", true),
+        )
+        .await;
+        let result = result(response);
+        assert_eq!(result.action, ImportAction::ParentMissing);
+        assert!(!result.executed);
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore = "requires PostgreSQL; run `make test-db`"]
+    async fn size_mismatch_is_invalid(pool: PgPool) {
+        let (state, _db, _dir) = state(pool).await;
+        let media = state.media.as_ref().unwrap();
+        let tag = media.store().blobs().add_slice(b"hello").await.unwrap();
+        let response = handle(
+            &state,
+            owner(),
+            Some("1".to_string()),
+            &file_params(&tag.hash, 6, "/photo.txt", false),
+        )
+        .await;
+        assert!(!response.ok);
+        assert_eq!(response.error.unwrap().code, error_codes::INVALID_REQUEST);
+    }
+
+    #[test]
+    fn splits_root_file() {
+        let (parent, name) = super::split_path("/photo.jpg", ImportKind::File).unwrap();
+        assert!(parent.is_empty());
+        assert_eq!(name, "photo.jpg");
+    }
+
+    #[test]
+    fn splits_nested_folder() {
+        let (parent, name) = super::split_path("/2024/trip/", ImportKind::Folder).unwrap();
+        assert_eq!(parent, vec!["2024".to_string()]);
+        assert_eq!(name, "trip");
+    }
+
+    #[test]
+    fn rejects_bad_paths() {
+        assert!(super::split_path("photo.jpg", ImportKind::File).is_err());
+        assert!(super::split_path("/", ImportKind::Folder).is_err());
+        assert!(super::split_path("/a//b", ImportKind::File).is_err());
+        assert!(super::split_path("/a/../b", ImportKind::File).is_err());
+        assert!(super::split_path("/a/./b", ImportKind::File).is_err());
+        assert!(super::split_path("/a\\b", ImportKind::File).is_err());
+    }
+
+    #[test]
+    fn component_validation() {
+        assert!(super::validate_component("photo.jpg").is_ok());
+        assert!(super::validate_component("").is_err());
+        assert!(super::validate_component(".").is_err());
+        assert!(super::validate_component("..").is_err());
+        assert!(super::validate_component("a/b").is_err());
+        assert!(super::validate_component("a\nb").is_err());
+        assert!(super::validate_component(&"a".repeat(256)).is_err());
+    }
+}

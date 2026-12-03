@@ -10,6 +10,7 @@ use serde_json::json;
 
 use crate::db::Health;
 use crate::local_control::LocalState;
+use crate::media::MediaHealth;
 
 pub(super) async fn handle(state: &LocalState, request_id: Option<String>) -> Response {
     let (database, migrations, database_ok) = match state.db.as_ref() {
@@ -30,11 +31,19 @@ pub(super) async fn handle(state: &LocalState, request_id: Option<String>) -> Re
         None => ("not_configured", "not_configured", None),
     };
 
+    let (media_storage, media_ok) = match state.media.as_ref() {
+        Some(media) => {
+            let health = media.check().await;
+            (health.as_str(), Some(health == MediaHealth::Ok))
+        }
+        None => ("not_configured", None),
+    };
+
     Response::success(
         request_id,
         json!({
             "name": "aiqiezi-server",
-            "ok": database_ok.unwrap_or(true),
+            "ok": database_ok.unwrap_or(true) && media_ok.unwrap_or(true),
             "checks": {
                 "daemon": "ok",
                 "local_socket": "ok",
@@ -42,7 +51,7 @@ pub(super) async fn handle(state: &LocalState, request_id: Option<String>) -> Re
                 "auth": "ok",
                 "database": database,
                 "migrations": migrations,
-                "media_storage": "not_configured",
+                "media_storage": media_storage,
             },
         }),
     )

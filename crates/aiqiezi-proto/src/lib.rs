@@ -19,6 +19,67 @@ pub const ALPN_JSON: &[u8] = b"/aiqiezi-json/1";
 /// ALPN used for bootstrap login and password changes.
 pub const ALPN_AUTH: &[u8] = b"/aiqiezi-auth/1";
 
+/// JSON command used to import a file or folder.
+pub const COMMAND_IMPORT: &str = "import";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImportKind {
+    File,
+    Folder,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImportAction {
+    Skip,
+    Register,
+    Upload,
+    Create,
+    Conflict,
+    ParentMissing,
+}
+
+/// Parameters for one `import` request.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ImportParams {
+    pub kind: ImportKind,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mime_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_created_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_modified_at_ms: Option<i64>,
+    #[serde(default)]
+    pub check_only: bool,
+}
+
+/// Result of one `import` request.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ImportResult {
+    pub action: ImportAction,
+    pub executed: bool,
+    pub transferred: bool,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vfs_node_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub existing_content_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
 pub mod error_codes {
     pub const INVALID_REQUEST: &str = "invalid_request";
     pub const INVALID_JSON: &str = "invalid_json";
@@ -149,5 +210,43 @@ mod tests {
         assert_eq!(request.version, PROTOCOL_VERSION);
         assert_eq!(request.request_id, None);
         assert_eq!(request.params, serde_json::Value::Null);
+    }
+
+    #[test]
+    fn import_params_round_trip() {
+        let params = super::ImportParams {
+            kind: super::ImportKind::File,
+            path: "/2024/photo.jpg".to_string(),
+            content_hash: Some("a".repeat(64)),
+            size_bytes: Some(123),
+            mime_type: Some("image/jpeg".to_string()),
+            source_created_at_ms: Some(1),
+            source_modified_at_ms: Some(2),
+            check_only: false,
+        };
+
+        let encoded = serde_json::to_string(&params).unwrap();
+        let decoded: super::ImportParams = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, params);
+    }
+
+    #[test]
+    fn import_result_round_trip() {
+        let result = super::ImportResult {
+            action: super::ImportAction::Upload,
+            executed: true,
+            transferred: true,
+            path: "/2024/photo.jpg".to_string(),
+            asset_id: Some("asset".to_string()),
+            vfs_node_id: Some("node".to_string()),
+            content_hash: Some("hash".to_string()),
+            size_bytes: Some(123),
+            existing_content_hash: None,
+            message: None,
+        };
+
+        let encoded = serde_json::to_string(&result).unwrap();
+        let decoded: super::ImportResult = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, result);
     }
 }

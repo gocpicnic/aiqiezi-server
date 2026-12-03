@@ -12,6 +12,7 @@ use crate::db::Database;
 use crate::endpoint;
 use crate::local_control::{LocalServer, LocalState};
 use crate::lock::InstanceLock;
+use crate::media::MediaStore;
 use crate::shutdown::Shutdown;
 
 /// Run the single daemon process with the iroh and local control listeners.
@@ -31,10 +32,20 @@ pub async fn run(config: &Config) -> anyhow::Result<()> {
         return Err(error);
     }
 
+    let media = match MediaStore::load(&config.media_dir).await {
+        Ok(media) => media,
+        Err(error) => {
+            db.close().await;
+            return Err(error);
+        }
+    };
+    info!(media_dir = %config.media_dir.display(), "media store loaded");
+
     let shutdown = Shutdown::new();
-    let running_endpoint = match endpoint::start(config).await {
+    let running_endpoint = match endpoint::start(config, Some(db.clone()), media.clone()).await {
         Ok(endpoint) => endpoint,
         Err(error) => {
+            media.shutdown().await;
             db.close().await;
             return Err(error);
         }
@@ -46,6 +57,7 @@ pub async fn run(config: &Config) -> anyhow::Result<()> {
             shutdown.clone(),
             running_endpoint.auth(),
             Some(db.clone()),
+            Some(media.clone()),
         ),
     ) {
         Ok(local_control) => local_control,

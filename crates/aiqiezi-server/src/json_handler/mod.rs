@@ -5,6 +5,7 @@
   license that can be found in the LICENSE file.
 */
 
+use std::fmt;
 use std::time::Instant;
 
 use aiqiezi_proto::{error_codes, Request, Response, PROTOCOL_VERSION};
@@ -13,20 +14,46 @@ use iroh::protocol::{AcceptError, ProtocolHandler};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tracing::{debug, warn};
 
+use crate::db::Database;
+use crate::media::MediaStore;
+
 mod commands;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(crate) struct JsonState {
     pub(crate) endpoint_id: iroh::EndpointId,
     pub(crate) started: Instant,
+    pub(crate) db: Option<Database>,
+    pub(crate) media: Option<MediaStore>,
+    pub(crate) endpoint: Option<iroh::Endpoint>,
 }
 
 impl JsonState {
-    pub(crate) fn new(endpoint_id: iroh::EndpointId) -> Self {
+    pub(crate) fn new(
+        endpoint: iroh::Endpoint,
+        db: Option<Database>,
+        media: Option<MediaStore>,
+    ) -> Self {
         Self {
-            endpoint_id,
+            endpoint_id: endpoint.id(),
             started: Instant::now(),
+            db,
+            media,
+            endpoint: Some(endpoint),
         }
+    }
+}
+
+impl fmt::Debug for JsonState {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("JsonState")
+            .field("endpoint_id", &self.endpoint_id)
+            .field("started", &self.started)
+            .field("db", &self.db.is_some())
+            .field("media", &self.media.is_some())
+            .field("endpoint", &self.endpoint.as_ref().map(iroh::Endpoint::id))
+            .finish()
     }
 }
 
@@ -36,13 +63,13 @@ pub struct JsonHandler {
 }
 
 impl JsonHandler {
-    pub fn new(endpoint: iroh::Endpoint) -> Self {
+    pub fn new(endpoint: iroh::Endpoint, db: Option<Database>, media: Option<MediaStore>) -> Self {
         Self {
-            state: JsonState::new(endpoint.id()),
+            state: JsonState::new(endpoint, db, media),
         }
     }
 
-    fn handle_line(&self, line: &str) -> Response {
+    async fn handle_line(&self, remote_id: iroh::EndpointId, line: &str) -> Response {
         let request = match serde_json::from_str::<Request>(line.trim()) {
             Ok(request) => request,
             Err(error) => {
@@ -65,10 +92,10 @@ impl JsonHandler {
             );
         }
 
-        commands::dispatch(&self.state, request)
+        commands::dispatch(&self.state, remote_id, request).await
     }
 
-    async fn serve(&self, conn: Connection) -> anyhow::Result<()> {
+    async fn serve(&self, conn: Connection, remote_id: iroh::EndpointId) -> anyhow::Result<()> {
         loop {
             let (mut send, recv) = match conn.accept_bi().await {
                 Ok(stream) => stream,
@@ -91,7 +118,7 @@ impl JsonHandler {
                     }
                 }
 
-                let response = self.handle_line(&line);
+                let response = self.handle_line(remote_id, &line).await;
                 let mut encoded = serde_json::to_vec(&response)
                     .map_err(|error| anyhow::anyhow!("encode JSON response: {error}"))?;
                 encoded.push(b'\n');
@@ -111,8 +138,9 @@ impl JsonHandler {
 impl ProtocolHandler for JsonHandler {
     async fn accept(&self, conn: Connection) -> Result<(), AcceptError> {
         let handler = self.clone();
+        let remote_id = conn.remote_id();
         tokio::spawn(async move {
-            if let Err(error) = handler.serve(conn).await {
+            if let Err(error) = handler.serve(conn, remote_id).await {
                 warn!("JSON handler error: {error}");
             }
         });
@@ -123,9 +151,16 @@ impl ProtocolHandler for JsonHandler {
 #[cfg(test)]
 pub(crate) mod test_support {
     use super::JsonState;
+    use std::time::Instant;
 
     pub fn state() -> JsonState {
-        JsonState::new(iroh::SecretKey::generate().public())
+        JsonState {
+            endpoint_id: iroh::SecretKey::generate().public(),
+            started: Instant::now(),
+            db: None,
+            media: None,
+            endpoint: None,
+        }
     }
 }
 
@@ -145,27 +180,35 @@ mod tests {
         JsonHandler { state: state() }
     }
 
+    fn remote_id() -> iroh::EndpointId {
+        iroh::SecretKey::generate().public()
+    }
+
     fn request(command: &str) -> String {
         format!(r#"{{"version":{PROTOCOL_VERSION},"command":"{command}"}}"#)
     }
 
-    #[test]
-    fn unknown_command_is_rejected() {
-        let response = handler().handle_line(&request("unknown"));
+    #[tokio::test]
+    async fn unknown_command_is_rejected() {
+        let response = handler()
+            .handle_line(remote_id(), &request("unknown"))
+            .await;
         assert!(!response.ok);
         assert_eq!(response.error.unwrap().code, error_codes::UNKNOWN_COMMAND);
     }
 
-    #[test]
-    fn malformed_json_is_rejected() {
-        let response = handler().handle_line("not-json");
+    #[tokio::test]
+    async fn malformed_json_is_rejected() {
+        let response = handler().handle_line(remote_id(), "not-json").await;
         assert!(!response.ok);
         assert_eq!(response.error.unwrap().code, error_codes::INVALID_JSON);
     }
 
-    #[test]
-    fn unsupported_version_is_rejected() {
-        let response = handler().handle_line(r#"{"version":999,"command":"server-info"}"#);
+    #[tokio::test]
+    async fn unsupported_version_is_rejected() {
+        let response = handler()
+            .handle_line(remote_id(), r#"{"version":999,"command":"server-info"}"#)
+            .await;
         assert!(!response.ok);
         assert_eq!(
             response.error.unwrap().code,
@@ -193,7 +236,10 @@ mod tests {
         runtime.block_on(async {
             let server_endpoint = test_endpoint().await;
             let router = Router::builder(server_endpoint.clone())
-                .accept(ALPN_JSON, JsonHandler::new(server_endpoint.clone()))
+                .accept(
+                    ALPN_JSON,
+                    JsonHandler::new(server_endpoint.clone(), None, None),
+                )
                 .spawn();
 
             let client = test_endpoint().await;

@@ -441,6 +441,11 @@ For the example deployment, `./postgres` resolves to
 `/mnt/data/aiqiezi-server/postgres`. Keep the data directories beside the
 Compose file regardless of the deployment path.
 
+`./media` is the iroh-blobs `FsStore` root. It contains content-addressed
+`data/<hash>.data` files, outboards, and `blobs.db`. Do not edit or reorganize
+it manually. Imports create persistent `blob:<hash>` tags that protect
+registered content from garbage collection.
+
 The entrypoint creates and chowns only the application directories. PostgreSQL
 data is owned by the official `postgres` image. Do not chown or touch it from
 the server entrypoint. If PostgreSQL reports a data-directory permission error,

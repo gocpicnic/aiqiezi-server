@@ -14,6 +14,7 @@ use sqlx::migrate::Migrator;
 use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions};
 use tracing::warn;
 
+pub mod assets;
 pub mod clients;
 
 pub static MIGRATOR: Migrator = sqlx::migrate!("../../migrations");

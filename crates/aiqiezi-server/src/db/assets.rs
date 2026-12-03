@@ -1,0 +1,333 @@
+/*
+  crates/aiqiezi-server/src/db/assets.rs
+  Copyright 2026 aiqiezi. All rights reserved.
+  Use of this source code is governed by the AGPL-3.0
+  license that can be found in the LICENSE file.
+*/
+
+use anyhow::{bail, Context};
+use sqlx::types::chrono::{DateTime, Utc};
+use uuid::Uuid;
+
+use super::Database;
+
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct AssetRecord {
+    pub id: Uuid,
+    pub content_hash: Vec<u8>,
+    pub size_bytes: i64,
+    pub mime_type: Option<String>,
+    pub created_by: Vec<u8>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct VfsNodeRecord {
+    pub id: Uuid,
+    pub parent_id: Option<Uuid>,
+    pub name: String,
+    pub kind: String,
+    pub asset_id: Option<Uuid>,
+    pub source_created_at: Option<DateTime<Utc>>,
+    pub source_modified_at: Option<DateTime<Utc>>,
+    pub deleted: bool,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FolderResolution {
+    Found(Option<Uuid>),
+    Missing,
+    NotFolder,
+}
+
+impl Database {
+    pub async fn find_asset_by_hash(&self, hash: &[u8]) -> anyhow::Result<Option<AssetRecord>> {
+        sqlx::query_as::<_, AssetRecord>(
+            "select id, content_hash, size_bytes, mime_type, created_by, created_at
+             from assets
+             where content_hash = $1",
+        )
+        .bind(hash)
+        .fetch_optional(&self.pool)
+        .await
+        .context("find asset by content hash")
+    }
+
+    pub async fn find_asset_by_id(&self, id: Uuid) -> anyhow::Result<Option<AssetRecord>> {
+        sqlx::query_as::<_, AssetRecord>(
+            "select id, content_hash, size_bytes, mime_type, created_by, created_at
+             from assets
+             where id = $1",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .context("find asset by id")
+    }
+
+    pub async fn find_vfs_child(
+        &self,
+        parent_id: Option<Uuid>,
+        name: &str,
+    ) -> anyhow::Result<Option<VfsNodeRecord>> {
+        sqlx::query_as::<_, VfsNodeRecord>(
+            "select id, parent_id, name, kind, asset_id,
+                    source_created_at, source_modified_at, deleted,
+                    created_at, updated_at
+             from vfs_nodes
+             where parent_id is not distinct from $1
+               and name = $2
+               and not deleted
+             order by created_at desc
+             limit 1",
+        )
+        .bind(parent_id)
+        .bind(name)
+        .fetch_optional(&self.pool)
+        .await
+        .context("find VFS child")
+    }
+
+    pub async fn resolve_folder_path(
+        &self,
+        components: &[String],
+    ) -> anyhow::Result<FolderResolution> {
+        let mut parent = None;
+        for component in components {
+            match self.find_vfs_child(parent, component).await? {
+                Some(node) if node.kind == "folder" => parent = Some(node.id),
+                Some(_) => return Ok(FolderResolution::NotFolder),
+                None => return Ok(FolderResolution::Missing),
+            }
+        }
+        Ok(FolderResolution::Found(parent))
+    }
+
+    /// Insert an asset, or return the existing asset with the same content hash.
+    ///
+    /// The returned boolean is `true` when a new asset row was inserted.
+    pub async fn upsert_asset(
+        &self,
+        content_hash: &[u8],
+        size_bytes: i64,
+        mime_type: Option<&str>,
+        created_by: &[u8],
+    ) -> anyhow::Result<(AssetRecord, bool)> {
+        let inserted = sqlx::query_as::<_, AssetRecord>(
+            "insert into assets (id, content_hash, size_bytes, mime_type, created_by)
+             values ($1, $2, $3, $4, $5)
+             on conflict (content_hash) do nothing
+             returning id, content_hash, size_bytes, mime_type, created_by, created_at",
+        )
+        .bind(Uuid::new_v4())
+        .bind(content_hash)
+        .bind(size_bytes)
+        .bind(mime_type)
+        .bind(created_by)
+        .fetch_optional(&self.pool)
+        .await
+        .context("insert asset")?;
+
+        if let Some(asset) = inserted {
+            return Ok((asset, true));
+        }
+
+        let existing = self
+            .find_asset_by_hash(content_hash)
+            .await?
+            .context("asset disappeared after conflict")?;
+        if existing.size_bytes != size_bytes {
+            bail!(
+                "asset size mismatch for content hash: existing {} != {}",
+                existing.size_bytes,
+                size_bytes
+            );
+        }
+        Ok((existing, false))
+    }
+
+    /// Insert a folder node. Returns `None` when the active path already exists.
+    pub async fn insert_folder(
+        &self,
+        parent_id: Option<Uuid>,
+        name: &str,
+        source_created_at: Option<DateTime<Utc>>,
+        source_modified_at: Option<DateTime<Utc>>,
+    ) -> anyhow::Result<Option<VfsNodeRecord>> {
+        sqlx::query_as::<_, VfsNodeRecord>(
+            "insert into vfs_nodes (
+                id, parent_id, name, kind, asset_id,
+                source_created_at, source_modified_at
+             )
+             values ($1, $2, $3, 'folder', null, $4, $5)
+             on conflict do nothing
+             returning id, parent_id, name, kind, asset_id,
+                       source_created_at, source_modified_at, deleted,
+                       created_at, updated_at",
+        )
+        .bind(Uuid::new_v4())
+        .bind(parent_id)
+        .bind(name)
+        .bind(source_created_at)
+        .bind(source_modified_at)
+        .fetch_optional(&self.pool)
+        .await
+        .context("insert folder node")
+    }
+
+    /// Insert a file node. Returns `None` when the active path already exists.
+    pub async fn insert_file(
+        &self,
+        parent_id: Option<Uuid>,
+        name: &str,
+        asset_id: Uuid,
+        source_created_at: Option<DateTime<Utc>>,
+        source_modified_at: Option<DateTime<Utc>>,
+    ) -> anyhow::Result<Option<VfsNodeRecord>> {
+        sqlx::query_as::<_, VfsNodeRecord>(
+            "insert into vfs_nodes (
+                id, parent_id, name, kind, asset_id,
+                source_created_at, source_modified_at
+             )
+             values ($1, $2, $3, 'file', $4, $5, $6)
+             on conflict do nothing
+             returning id, parent_id, name, kind, asset_id,
+                       source_created_at, source_modified_at, deleted,
+                       created_at, updated_at",
+        )
+        .bind(Uuid::new_v4())
+        .bind(parent_id)
+        .bind(name)
+        .bind(asset_id)
+        .bind(source_created_at)
+        .bind(source_modified_at)
+        .fetch_optional(&self.pool)
+        .await
+        .context("insert file node")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Database, FolderResolution};
+    use sqlx::PgPool;
+    use uuid::Uuid;
+
+    fn hash(byte: u8) -> [u8; 32] {
+        [byte; 32]
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore = "requires PostgreSQL; run `make test-db`"]
+    async fn folders_files_and_deduplication(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let owner = [1_u8; 32];
+
+        let folder = db
+            .insert_folder(None, "2024", None, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(folder.kind, "folder");
+        assert_eq!(
+            db.resolve_folder_path(&["2024".to_string()]).await.unwrap(),
+            FolderResolution::Found(Some(folder.id))
+        );
+
+        let (asset, created) = db
+            .upsert_asset(&hash(7), 123, Some("image/jpeg"), &owner)
+            .await
+            .unwrap();
+        assert!(created);
+
+        let file = db
+            .insert_file(Some(folder.id), "photo.jpg", asset.id, None, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(file.kind, "file");
+        assert_eq!(file.asset_id, Some(asset.id));
+
+        // Same content, different path: one asset row.
+        let (same_asset, created) = db
+            .upsert_asset(&hash(7), 123, Some("image/jpeg"), &owner)
+            .await
+            .unwrap();
+        assert!(!created);
+        assert_eq!(same_asset.id, asset.id);
+
+        // Same path again: the partial unique index wins.
+        let duplicate = db
+            .insert_file(Some(folder.id), "photo.jpg", asset.id, None, None)
+            .await
+            .unwrap();
+        assert!(duplicate.is_none());
+
+        // A file blocks folder resolution through its path.
+        assert_eq!(
+            db.resolve_folder_path(&["2024".to_string(), "photo.jpg".to_string()])
+                .await
+                .unwrap(),
+            FolderResolution::NotFolder
+        );
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore = "requires PostgreSQL; run `make test-db`"]
+    async fn asset_size_mismatch_is_rejected(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let owner = [1_u8; 32];
+
+        let (_, created) = db.upsert_asset(&hash(9), 10, None, &owner).await.unwrap();
+        assert!(created);
+
+        let error = db
+            .upsert_asset(&hash(9), 11, None, &owner)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("size mismatch"));
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore = "requires PostgreSQL; run `make test-db`"]
+    async fn missing_and_non_folder_paths_are_reported(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let owner = [1_u8; 32];
+        let (asset, _) = db.upsert_asset(&hash(3), 1, None, &owner).await.unwrap();
+        db.insert_file(None, "file", asset.id, None, None)
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(
+            db.resolve_folder_path(&["missing".to_string()])
+                .await
+                .unwrap(),
+            FolderResolution::Missing
+        );
+        assert_eq!(
+            db.resolve_folder_path(&["file".to_string()]).await.unwrap(),
+            FolderResolution::NotFolder
+        );
+
+        // The root is represented by an empty component list.
+        assert_eq!(
+            db.resolve_folder_path(&[]).await.unwrap(),
+            FolderResolution::Found(None)
+        );
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore = "requires PostgreSQL; run `make test-db`"]
+    async fn asset_id_is_stable(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let owner = [1_u8; 32];
+        let (asset, _) = db.upsert_asset(&hash(4), 1, None, &owner).await.unwrap();
+
+        let found = db.find_asset_by_id(asset.id).await.unwrap().unwrap();
+        assert_eq!(found, asset);
+        assert!(db.find_asset_by_id(Uuid::new_v4()).await.unwrap().is_none());
+    }
+}

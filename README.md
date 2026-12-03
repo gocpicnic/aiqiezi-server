@@ -90,9 +90,10 @@ the server filesystem directly.
 
 ## Main components
 
-- **PostgreSQL**: metadata, folders, tags, search indexes, and the Phase 3
-  client whitelist.
-- **Media storage**: photos and videos in a content-addressed tree.
+- **PostgreSQL**: assets, folders/VFS nodes, tags, search indexes, and the
+  Phase 3 client whitelist.
+- **Media storage**: photos and videos in an iroh-blobs content-addressed
+  `FsStore`.
 - **iroh JSON**: client control and metadata commands.
 - **iroh-blobs**: media upload and download.
 - **Authentication**: bootstrap password, login, and password change over
@@ -259,6 +260,33 @@ docker compose up -d aiqiezi-server
 
 `aiqiezi-server migrate-status` reports applied and pending versions without
 changing the database.
+
+## Import
+
+The client command is `aiqiezi import <path>` and accepts either a file or a
+directory. The client imports the file into its local iroh-blobs `FsStore` and
+sends the content hash, VFS path, size, MIME type, and source timestamps to the
+server over `/aiqiezi-json/1`.
+
+The server is the iroh-blobs consumer: it uses `Downloader` against the
+EndpointId of the JSON connection. It does not accept iroh-blobs push requests
+for imports.
+
+Before transferring anything, the server checks whether the content hash and
+VFS path already exist:
+
+- same path and same content: skip;
+- content exists but the path is missing: register the VFS node only;
+- content is missing: download, verify the BLAKE3 hash and size, then insert;
+- same path with different content: conflict.
+
+Directories are walked by the client. Folders are sent before their files, and
+one JSON `import` request handles one entry. The first version is synchronous
+and sequential; a persistent import queue is deferred.
+
+Each verified blob receives a persistent `blob:<hash>` tag. Metadata lives in
+`assets` (unique content hash) and `vfs_nodes` (one active node per parent and
+name).
 
 ## Data layout
 
@@ -484,15 +512,20 @@ foundation are implemented:
 - `status`, `healthcheck`, `set-password`, and `shutdown` admin commands
 - PostgreSQL connection pool and explicit `migrate` / `migrate-status` commands
 - `clients` schema and repository groundwork
+- `assets` and `vfs_nodes` schema with hash deduplication and active-path
+  uniqueness
+- iroh-blobs media store, client-provider downloads, and the `import` JSON
+  command
+- persistent `blob:<hash>` tags and media-store health checks
 - database-aware `status` and `healthcheck`, including pending-migration refusal
 - Docker runtime image, Compose stack with PostgreSQL, and production
   deployment guide
-- in-process transport and lock/local control tests
+- in-process transport, import, media-download, and lock/local control tests
 
-Asset metadata, media storage, iroh-blobs, the Phase 2.4 domain schema, and
-admin-managed client whitelist commands are not implemented yet. Client
+The remaining domains are thumbnails, tags/albums, search indexes, media jobs,
+the Phase 3 client whitelist, and a persistent import queue. Client
 authorization is currently file-backed and bootstrap-enrolled. Next phase:
-Phase 2.4 domain schema and Phase 3 whitelist authorization.
+the remaining Phase 2.4 domain tables and Phase 3 whitelist authorization.
 
 ## Documentation
 
