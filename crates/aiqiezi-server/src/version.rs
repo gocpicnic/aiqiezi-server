@@ -5,11 +5,14 @@
   license that can be found in the LICENSE file.
 */
 
-/// The UTC build date supplied by the Makefile.
+/// Manual semantic version from `Cargo.toml`.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The UTC build timestamp supplied by the build tooling.
 pub const BUILD_DATE: &str = env!("AIQIEZI_BUILD_DATE");
 
-/// The version string shown by `--version` and the JSON status commands.
-pub const VERSION: &str = concat!(
+/// Human-readable version including the unique build timestamp.
+pub const DISPLAY_VERSION: &str = concat!(
     env!("CARGO_PKG_VERSION"),
     " (build ",
     env!("AIQIEZI_BUILD_DATE"),

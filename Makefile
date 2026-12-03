@@ -16,6 +16,7 @@ LATEST_TAG ?= latest
 DOCKER_PLATFORM ?= linux/amd64
 IMAGE_TAR_DIR ?= imagefiles
 IMAGE := $(IMAGE_REPO):$(IMAGE_TAG)
+VERSION_IMAGE := $(IMAGE_REPO):$(APP_VERSION)
 LATEST_IMAGE := $(IMAGE_REPO):$(LATEST_TAG)
 
 .DEFAULT_GOAL := help
@@ -29,10 +30,10 @@ help:
 	@printf 'Usage:\n'
 	@printf '  make build        Build the release server binary\n'
 	@printf '  make build-static Build the static musl binary into dist/\n'
-	@printf '  make docker-image Build the dated and latest server images\n'
-	@printf '  make docker-push  Build and push the dated and latest images\n'
+	@printf '  make docker-image Build the version, dated, and latest server images\n'
+	@printf '  make docker-push  Build and push the version, dated, and latest images\n'
 	@printf '  make docker-push-latest  Build and push only the latest image\n'
-	@printf '  make docker-save  Build and save both image tags into imagefiles/\n'
+	@printf '  make docker-save  Build and save all image tags into imagefiles/\n'
 	@printf '  make run          Build and run the server\n'
 	@printf '  make run-debug    Run the server through cargo without release optimization\n'
 	@printf '  make status       Query the running daemon status\n'
@@ -61,9 +62,11 @@ build-static: setup-musl
 	cp "target/$(MUSL_TARGET)/release/aiqiezi-server" dist/aiqiezi-server
 
 docker-image: check-image-version build-static
-	@printf 'Building image: %s (latest: %s)\n' "$(IMAGE)" "$(LATEST_IMAGE)"
+	@printf 'Building images: %s (dated), %s (version), %s (latest)\n' \
+		"$(IMAGE)" "$(VERSION_IMAGE)" "$(LATEST_IMAGE)"
 	docker build --platform "$(DOCKER_PLATFORM)" \
 		-t "$(IMAGE)" \
+		-t "$(VERSION_IMAGE)" \
 		-t "$(LATEST_IMAGE)" \
 		.
 
@@ -76,6 +79,7 @@ check-image-version:
 
 docker-push: docker-image
 	docker push "$(IMAGE)"
+	docker push "$(VERSION_IMAGE)"
 	docker push "$(LATEST_IMAGE)"
 
 docker-push-latest: docker-image
@@ -85,6 +89,7 @@ docker-save: docker-image
 	mkdir -p "$(IMAGE_TAR_DIR)"
 	docker save -o "$(IMAGE_TAR_DIR)/aiqiezi-server-$(IMAGE_TAG).tar" \
 		"$(IMAGE)" \
+		"$(VERSION_IMAGE)" \
 		"$(LATEST_IMAGE)"
 
 run: build

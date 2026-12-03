@@ -930,8 +930,8 @@ postgres
 Requirements:
 
 - server uses host networking;
-- server image is `ghcr.io/gocpicnic/aiqiezi-server:latest`, with dated tags
-  kept for rollback;
+- server image is `ghcr.io/gocpicnic/aiqiezi-server:latest`, with semantic and
+  dated tags kept for rollback;
 - runtime UID/GID is supplied inline in `compose.yaml`:
 
 ```yaml
@@ -1038,7 +1038,7 @@ Flow:
 
 Rules:
 
-- use `latest` for NAS/manual upgrades and keep dated tags for rollback;
+- use `latest` for NAS/manual upgrades and keep semantic and dated tags for rollback;
 - never deploy when the backup fails;
 - never recreate the server when migrations fail;
 - stop the daemon before migrations;
@@ -1082,7 +1082,7 @@ Build flow:
 Requirements:
 
 - release builds happen only for `v*` tags;
-- NAS/manual deployments use `latest`; keep dated tags for rollback;
+- NAS/manual deployments use `latest`; keep semantic and dated tags for rollback;
 - always publish the offline `docker save` archive for NAS hosts;
 - upload release assets before pushing GHCR;
 - a GHCR push failure fails the workflow and must be fixed and rerun;
@@ -1127,14 +1127,14 @@ Watchtower is optional and must only be added after:
 - automatic backups are verified;
 - health checks work;
 - rollback is tested;
-- production keeps dated tags for rollback; NAS/manual deployments may use
+- production keeps semantic and dated tags for rollback; NAS/manual deployments may use
   `latest`.
 
 Constraints:
 
 - watch only the server container;
 - exclude PostgreSQL;
-- use `latest` for NAS upgrades and keep dated tags for rollback;
+- use `latest` for NAS upgrades and keep semantic and dated tags for rollback;
 - run a backup before updates;
 - verify readiness after updates;
 - retain the previous image for rollback;

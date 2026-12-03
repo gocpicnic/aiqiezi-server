@@ -349,11 +349,12 @@ The server binary is built outside Docker as a static musl binary:
 make docker-push
 ```
 
-The build reads the package version from Cargo metadata and appends the UTC
-build timestamp, for example:
+The build reads the manual semantic version from Cargo metadata and adds the
+UTC build timestamp, for example:
 
 ```text
-ghcr.io/gocpicnic/aiqiezi-server:v0.1.0-20261104123045
+ghcr.io/gocpicnic/aiqiezi-server:v0.1.2
+ghcr.io/gocpicnic/aiqiezi-server:v0.1.2-20261203021912
 ```
 
 The build also tags the same image as:
@@ -362,11 +363,11 @@ The build also tags the same image as:
 ghcr.io/gocpicnic/aiqiezi-server:latest
 ```
 
-The Compose file uses `latest` for simple NAS upgrades. Keep the dated tags
-for rollback.
+The Compose file uses `latest` for simple NAS upgrades. Keep the semantic and
+dated tags for rollback.
 
 Use `make docker-save` when the remote server cannot pull from GHCR. The saved
-archive contains both the dated tag and `latest`.
+archive contains the semantic, dated, and `latest` tags.
 
 Pushing a `v*` tag runs the GitHub Actions release workflow. It builds the
 offline image archive and publishes these GHCR tags:

@@ -115,6 +115,18 @@ crates/aiqiezi-server/src/
 - Enrollment and password commands go through the iroh auth handler.
 - Do not expose admin commands over iroh.
 
+## Versioning
+
+- `Cargo.toml` owns the manual semantic version. Bump it deliberately for a
+  release.
+- The build tooling supplies `BUILD_DATE` as UTC `YYYYMMDDHHMMSS`.
+- `--version` displays `<semantic version> (build <build date>)`.
+- JSON `version` is the semantic version; `build_date` is a separate field.
+- Docker uses the semantic version tag, the semantic-plus-build-date tag, and
+  `latest`.
+- Do not put the build date into `Cargo.toml`.
+- Release tags (`vX.Y.Z`) must match the package version.
+
 ## Stack
 
 - Rust 2021.
@@ -196,8 +208,10 @@ create table clients (
 
 - Server binary is compiled outside Docker for
   `x86_64-unknown-linux-musl`.
-- Every image build tags both the dated tag and `latest`.
-- Compose uses `latest` for simple NAS upgrades; keep dated tags for rollback.
+- Every image build tags the semantic version, the semantic-plus-build-date
+  tag, and `latest`.
+- Compose uses `latest` for simple NAS upgrades; keep the semantic and dated
+  tags for rollback.
 - The Compose deployment is one self-contained `compose.yaml` with inline
   environment values. Do not add an `env_file` or require a `.env`.
 - The deployed `compose.yaml` contains secrets and must be mode `0600`; never

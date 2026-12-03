@@ -29,7 +29,7 @@ use crate::error::AppError;
 #[derive(Debug, Parser)]
 #[command(
     name = "aiqiezi-server",
-    version = crate::version::VERSION,
+    version = crate::version::DISPLAY_VERSION,
     about = "aiqiezi photo/video archive server"
 )]
 struct Cli {

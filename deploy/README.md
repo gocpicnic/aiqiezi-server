@@ -38,8 +38,8 @@ ghcr.io/gocpicnic/aiqiezi-server:v0.1.0-20261104123045
 ghcr.io/gocpicnic/aiqiezi-server:latest
 ```
 
-The Compose file uses `latest` for simple NAS upgrades. Keep the dated tags for
-rollback. `make docker-push` publishes both tags. To refresh only `latest`:
+The Compose file uses `latest` for simple NAS upgrades. Keep the semantic and
+dated tags for rollback. `make docker-push` publishes both tags. To refresh only `latest`:
 
 ```bash
 make docker-push-latest
@@ -59,7 +59,7 @@ On the remote server:
 docker load -i /tmp/aiqiezi-server-v0.1.0-20261104123045.tar
 ```
 
-The saved archive contains both the dated tag and `latest`.
+The saved archive contains the semantic tag, the dated tag, and `latest`.
 
 ## Release image archive
 
