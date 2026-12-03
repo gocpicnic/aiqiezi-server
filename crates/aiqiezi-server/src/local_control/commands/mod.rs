@@ -16,6 +16,21 @@ mod reload_whitelist;
 mod set_password;
 mod shutdown;
 mod status;
+mod vfs_count;
+mod vfs_ls;
+mod vfs_stat;
+mod vfs_tree;
+
+pub(super) fn success_json<T: serde::Serialize>(request_id: Option<String>, value: T) -> Response {
+    match serde_json::to_value(value) {
+        Ok(data) => Response::success(request_id, data),
+        Err(error) => Response::error(
+            request_id,
+            error_codes::INTERNAL,
+            format!("encode response: {error}"),
+        ),
+    }
+}
 
 pub(super) async fn dispatch(state: &LocalState, request: Request) -> (Response, bool) {
     let request_id = request.request_id;
@@ -28,6 +43,22 @@ pub(super) async fn dispatch(state: &LocalState, request: Request) -> (Response,
         ),
         "media-list" => (
             media_list::handle(state, request_id, &request.params).await,
+            false,
+        ),
+        "vfs-ls" => (
+            vfs_ls::handle(state, request_id, &request.params).await,
+            false,
+        ),
+        "vfs-tree" => (
+            vfs_tree::handle(state, request_id, &request.params).await,
+            false,
+        ),
+        "vfs-stat" => (
+            vfs_stat::handle(state, request_id, &request.params).await,
+            false,
+        ),
+        "vfs-count" => (
+            vfs_count::handle(state, request_id, &request.params).await,
             false,
         ),
         "shutdown" => shutdown::handle(request_id),

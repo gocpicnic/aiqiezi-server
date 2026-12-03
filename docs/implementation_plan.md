@@ -17,7 +17,7 @@ Phase 1C bootstrap password authentication, the Phase 2 PostgreSQL foundation
 (connection pool, migration workflow, `clients` schema, repository, and
 database-aware status/health checks), and Phase 2.4 asset/VFS metadata plus the
 asynchronous PostgreSQL-backed import queue, all-whitelist client-provider
-download manager, and storage diagnostics.
+download manager, storage diagnostics, and PostgreSQL-backed VFS read commands.
 
 Docker runtime image, Compose stack, entrypoint, and manual build/push/save
 workflow are implemented ahead of the main phase order. Docker image tags use
@@ -726,6 +726,25 @@ Deferred:
 - full content rehashing (`--verify-content`);
 - automatic reconciliation that marks missing media.
 
+### Step 2.4d — VFS read commands
+
+Implemented:
+
+- authenticated JSON `vfs-ls`, `vfs-tree`, `vfs-stat`, and `vfs-count`
+  commands backed by PostgreSQL;
+- component-by-component path resolution with active-node filtering;
+- name-cursor pagination for folder listings;
+- bounded tree depth and node count;
+- matching server-local commands with JSON output by default;
+- `--human` Linux-tree/`ls` renderings and `--ascii` tree fallback;
+- shared VFS query/operation module used by remote and local handlers.
+
+Deferred:
+
+- VFS write commands (`mkdir`, `mv`, `cp`, `rm`);
+- asset metadata editing and search;
+- cursor pagination for tree output.
+
 ### Step 2.5 — Repository layer
 
 Implement typed repository functions for:
@@ -1278,6 +1297,8 @@ Implemented:
   download manager, retry backoff, and interrupted-download recovery;
 - Phase 2.4c — authenticated `server-check` diagnostics plus local-only
   `media-status` / `media-list` consistency inspection;
+- Phase 2.4d — PostgreSQL-backed `vfs-ls`, `vfs-tree`, `vfs-stat`, and
+  `vfs-count` read commands with JSON and human output;
 - Docker runtime image, Compose stack, and deployment documentation.
 
 Not implemented yet:

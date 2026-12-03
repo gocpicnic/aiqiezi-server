@@ -25,6 +25,18 @@ pub const COMMAND_IMPORT: &str = "import";
 /// JSON command used to request server health and storage diagnostics.
 pub const COMMAND_SERVER_CHECK: &str = "server-check";
 
+/// JSON command used to list one VFS folder.
+pub const COMMAND_VFS_LS: &str = "vfs-ls";
+
+/// JSON command used to walk a VFS folder recursively.
+pub const COMMAND_VFS_TREE: &str = "vfs-tree";
+
+/// JSON command used to show one VFS node.
+pub const COMMAND_VFS_STAT: &str = "vfs-stat";
+
+/// JSON command used to count a VFS subtree.
+pub const COMMAND_VFS_COUNT: &str = "vfs-count";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ImportKind {
@@ -82,6 +94,118 @@ pub struct ImportResult {
     pub existing_content_hash: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+}
+
+fn default_vfs_path() -> String {
+    "/".to_string()
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VfsListParams {
+    #[serde(default = "default_vfs_path")]
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VfsTreeParams {
+    #[serde(default = "default_vfs_path")]
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_depth: Option<u32>,
+    #[serde(default)]
+    pub dirs_only: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_nodes: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VfsStatParams {
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VfsCountParams {
+    #[serde(default = "default_vfs_path")]
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VfsAssetInfo {
+    pub id: String,
+    pub content_hash: String,
+    pub size_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mime_type: Option<String>,
+    pub storage_status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub downloaded_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VfsEntry {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
+    pub name: String,
+    pub path: String,
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset: Option<VfsAssetInfo>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub virtual_root: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_created_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_modified_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VfsListResult {
+    pub path: String,
+    pub entries: Vec<VfsEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VfsTreeEntry {
+    pub path: String,
+    pub kind: String,
+    pub depth: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage_status: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VfsTreeResult {
+    pub path: String,
+    pub max_depth: u32,
+    pub dirs_only: bool,
+    pub entries: Vec<VfsTreeEntry>,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VfsCountResult {
+    pub path: String,
+    pub folders: u64,
+    pub files: u64,
+    pub total_bytes: u64,
 }
 
 pub mod error_codes {
@@ -236,6 +360,42 @@ mod tests {
         let encoded = serde_json::to_string(&params).unwrap();
         let decoded: super::ImportParams = serde_json::from_str(&encoded).unwrap();
         assert_eq!(decoded, params);
+    }
+
+    #[test]
+    fn vfs_list_params_default_to_root() {
+        let params: super::VfsListParams = serde_json::from_str("{}").unwrap();
+        assert_eq!(params.path, "/");
+        assert_eq!(params.limit, None);
+        assert_eq!(params.cursor, None);
+    }
+
+    #[test]
+    fn vfs_entry_round_trip() {
+        let entry = super::VfsEntry {
+            id: "node".to_string(),
+            parent_id: None,
+            name: "photo.jpg".to_string(),
+            path: "/photo.jpg".to_string(),
+            kind: "file".to_string(),
+            asset: Some(super::VfsAssetInfo {
+                id: "asset".to_string(),
+                content_hash: "a".repeat(64),
+                size_bytes: 123,
+                mime_type: Some("image/jpeg".to_string()),
+                storage_status: "complete".to_string(),
+                downloaded_at: None,
+            }),
+            virtual_root: false,
+            source_created_at: None,
+            source_modified_at: None,
+            created_at: None,
+            updated_at: None,
+        };
+
+        let encoded = serde_json::to_string(&entry).unwrap();
+        let decoded: super::VfsEntry = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, entry);
     }
 
     #[test]

@@ -16,6 +16,7 @@ use tracing::warn;
 
 pub mod assets;
 pub mod clients;
+pub mod vfs;
 
 pub static MIGRATOR: Migrator = sqlx::migrate!("../../migrations");
 

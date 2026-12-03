@@ -23,6 +23,7 @@ mod logging;
 mod media;
 mod shutdown;
 mod version;
+mod vfs;
 
 use clap::{Parser, Subcommand};
 use std::process::ExitCode;
@@ -79,6 +80,56 @@ pub(crate) enum Command {
         /// Only list tags with this prefix
         #[arg(long)]
         prefix: Option<String>,
+    },
+    /// List one VFS folder
+    VfsLs {
+        /// VFS path (default: /)
+        path: Option<String>,
+        /// Maximum entries to return (1-1000)
+        #[arg(long, default_value_t = 200)]
+        limit: u32,
+        /// Continue after this name
+        #[arg(long)]
+        cursor: Option<String>,
+        /// Print a human-readable listing
+        #[arg(long)]
+        human: bool,
+    },
+    /// Walk a VFS folder recursively
+    VfsTree {
+        /// VFS path (default: /)
+        path: Option<String>,
+        /// Maximum depth below the selected path
+        #[arg(long, default_value_t = 3)]
+        depth: u32,
+        /// Show only folders
+        #[arg(long)]
+        dirs_only: bool,
+        /// Maximum entries before truncating
+        #[arg(long, default_value_t = 5000)]
+        max_nodes: u32,
+        /// Print a human-readable tree
+        #[arg(long)]
+        human: bool,
+        /// Use ASCII tree characters
+        #[arg(long)]
+        ascii: bool,
+    },
+    /// Show one VFS node
+    VfsStat {
+        /// VFS path
+        path: String,
+        /// Print human-readable details
+        #[arg(long)]
+        human: bool,
+    },
+    /// Count a VFS subtree
+    VfsCount {
+        /// VFS path (default: /)
+        path: Option<String>,
+        /// Print a human-readable summary
+        #[arg(long)]
+        human: bool,
     },
     /// Ask the running daemon to shut down
     Shutdown,

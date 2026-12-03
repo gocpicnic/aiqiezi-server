@@ -15,6 +15,21 @@ mod ping;
 mod server_check;
 mod server_info;
 mod status;
+mod vfs_count;
+mod vfs_ls;
+mod vfs_stat;
+mod vfs_tree;
+
+pub(super) fn success_json<T: serde::Serialize>(request_id: Option<String>, value: T) -> Response {
+    match serde_json::to_value(value) {
+        Ok(data) => Response::success(request_id, data),
+        Err(error) => Response::error(
+            request_id,
+            error_codes::INTERNAL,
+            format!("encode response: {error}"),
+        ),
+    }
+}
 
 pub(super) async fn dispatch(
     state: &JsonState,
@@ -28,6 +43,16 @@ pub(super) async fn dispatch(
         "status" => status::handle(state, request_id),
         aiqiezi_proto::COMMAND_SERVER_CHECK => {
             server_check::handle(state, request_id, &request.params).await
+        }
+        aiqiezi_proto::COMMAND_VFS_LS => vfs_ls::handle(state, request_id, &request.params).await,
+        aiqiezi_proto::COMMAND_VFS_TREE => {
+            vfs_tree::handle(state, request_id, &request.params).await
+        }
+        aiqiezi_proto::COMMAND_VFS_STAT => {
+            vfs_stat::handle(state, request_id, &request.params).await
+        }
+        aiqiezi_proto::COMMAND_VFS_COUNT => {
+            vfs_count::handle(state, request_id, &request.params).await
         }
         aiqiezi_proto::COMMAND_IMPORT => {
             import::handle(state, remote_id, request_id, &request.params).await

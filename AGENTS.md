@@ -80,16 +80,24 @@ crates/aiqiezi-server/src/
 │   ├── healthcheck.rs
 │   ├── media_status.rs
 │   ├── media_list.rs
+│   ├── vfs_ls.rs
+│   ├── vfs_tree.rs
+│   ├── vfs_stat.rs
+│   ├── vfs_count.rs
+│   ├── vfs_render.rs
 │   └── shutdown.rs
 ├── db/                        # pool, migration status, repositories
 │   ├── mod.rs
 │   ├── clients.rs
-│   └── assets.rs
+│   ├── assets.rs
+│   └── vfs.rs
 ├── media/                     # iroh-blobs store and downloader
 │   └── mod.rs
 ├── downloads/                 # PostgreSQL-backed asset download manager
 │   └── mod.rs
 ├── diagnostics/               # read-only asset/blob consistency summaries
+│   └── mod.rs
+├── vfs/                       # VFS path parsing and shared read operations
 │   └── mod.rs
 ├── json_handler/
 │   ├── mod.rs                 # iroh JSON framing and handler only
@@ -98,6 +106,11 @@ crates/aiqiezi-server/src/
 │       ├── ping.rs
 │       ├── server_info.rs
 │       ├── status.rs
+│       ├── server_check.rs
+│       ├── vfs_ls.rs
+│       ├── vfs_tree.rs
+│       ├── vfs_stat.rs
+│       ├── vfs_count.rs
 │       └── import.rs
 ├── auth_handler/
 │   ├── mod.rs                 # auth ALPN framing and handler only
@@ -114,6 +127,10 @@ crates/aiqiezi-server/src/
         ├── healthcheck.rs
         ├── media_status.rs
         ├── media_list.rs
+        ├── vfs_ls.rs
+        ├── vfs_tree.rs
+        ├── vfs_stat.rs
+        ├── vfs_count.rs
         ├── shutdown.rs
         ├── set_password.rs
         └── reload_whitelist.rs
@@ -246,6 +263,9 @@ create index clients_enabled_idx on clients(enabled);
   duplicate the active VFS path.
 - `assets.content_hash` is unique; `vfs_nodes` has one active node per
   `(parent, name)` and uses a partial unique index for soft deletion.
+- VFS reads resolve paths component-by-component, return only active nodes, and
+  use name cursors for folder listings. Keep JSON as the canonical response;
+  human rendering is a local CLI presentation layer.
 - The client exits nonzero when any entry is a conflict or error.
 - The server owns all transfer and VFS metadata. Clients never write PostgreSQL
   and never wait for a download before returning.
@@ -493,6 +513,9 @@ For Markdown use an HTML comment with the same content.
 - Test `server-check` and `media-status` fast/deep summaries, including missing
   blobs, size mismatches, tags without assets, and stored blobs without tags.
 - Test `media-list` limits and prefix filtering.
+- Test VFS root/nested listing, file/folder stat, cursor pagination, tree depth,
+  dirs-only, counts, missing paths, and non-folder path components.
+- Test human VFS rendering for Linux-tree and ASCII output.
 - Test whitelist enforcement for allowed, unknown, disabled, and removed
   clients.
 - Test bootstrap login, `password_change_required`, password change, restart

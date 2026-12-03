@@ -193,6 +193,10 @@ docker compose exec aiqiezi-server aiqiezi-server healthcheck
 docker compose exec aiqiezi-server aiqiezi-server media-status
 docker compose exec aiqiezi-server aiqiezi-server media-status --deep
 docker compose exec aiqiezi-server aiqiezi-server media-list --limit 20
+docker compose exec aiqiezi-server aiqiezi-server vfs-ls / --human
+docker compose exec aiqiezi-server aiqiezi-server vfs-tree / --human --depth 3
+docker compose exec aiqiezi-server aiqiezi-server vfs-stat /2024/photo.jpg --human
+docker compose exec aiqiezi-server aiqiezi-server vfs-count / --human
 docker compose exec -it aiqiezi-server aiqiezi-server set-password
 docker compose exec aiqiezi-server aiqiezi-server shutdown
 ```
@@ -207,8 +211,9 @@ a separate one-off container and is only used for one-shot operations such as
 `shutdown` exits the process; with the Compose restart policy Docker may start
 it again. Use `docker compose stop aiqiezi-server` when it should stay stopped.
 
-`whoami`, `status`, `healthcheck`, `media-status`, `media-list`,
-`set-password`, `shutdown`, `migrate`, and `migrate-status` are implemented.
+`whoami`, `status`, `healthcheck`, `media-status`, `media-list`, `vfs-ls`,
+`vfs-tree`, `vfs-stat`, `vfs-count`, `set-password`, `shutdown`, `migrate`,
+and `migrate-status` are implemented.
 `whoami` prints only the server EndpointId and requires an existing server key.
 Bootstrap login, `change-password`, Argon2id password storage, and the EndpointId
 firewall are implemented. `status` reports live database and migration state,
@@ -331,6 +336,45 @@ metadata, and cleanup is an explicit maintenance action. Metadata lives in
 `assets` (unique content hash) and `vfs_nodes` (one active node per parent and
 name).
 
+## VFS inspection
+
+The authenticated JSON commands `vfs-ls`, `vfs-tree`, `vfs-stat`, and
+`vfs-count` read the PostgreSQL VFS directly. They are the replacement for the
+old `aiqiezi-p2p` document-based commands:
+
+```text
+vfs-ls      list one folder or describe one file
+vfs-tree    recursively list a folder
+vfs-stat    show one node and its asset metadata
+vfs-count   count folders, files, and total file bytes
+```
+
+`vfs-ls` uses a name cursor and a default limit of 200 entries. `vfs-tree`
+defaults to depth 3 and 5000 entries; both limits are configurable. Only active
+`vfs_nodes` rows are returned.
+
+The same operations are available as server-local commands. JSON is the
+default output:
+
+```bash
+docker compose exec aiqiezi-server aiqiezi-server vfs-ls /
+docker compose exec aiqiezi-server aiqiezi-server vfs-tree / --depth 5
+```
+
+Add `--human` for an operator-friendly rendering. `vfs-tree --human` uses
+Unicode tree characters; add `--ascii` when the terminal cannot render them.
+`vfs-ls --human` follows the old `aiqiezi-p2p` `d`/`f` prefix style and adds
+file size and storage status:
+
+```text
+/
+d  /2024
+f  /README.txt  2.0 KiB  complete
+```
+
+The JSON commands are the canonical interface for the CLI and agents. Human
+output is presentation-only and is rendered from the JSON response.
+
 ## Data layout
 
 Production data lives outside the repository, beside the deployed
@@ -409,7 +453,7 @@ the binary. Check it with:
 
 ```bash
 make version
-# aiqiezi-server 0.5.0 (build 20261203095241)
+# aiqiezi-server 0.6.0 (build 20261203101644)
 ```
 
 Run the daemon manually:
@@ -450,8 +494,8 @@ The build reads the manual semantic version from Cargo metadata and adds the
 UTC build timestamp, for example:
 
 ```text
-ghcr.io/gocpicnic/aiqiezi-server:v0.5.0
-ghcr.io/gocpicnic/aiqiezi-server:v0.5.0-20261203095241
+ghcr.io/gocpicnic/aiqiezi-server:v0.6.0
+ghcr.io/gocpicnic/aiqiezi-server:v0.6.0-20261203101644
 ```
 
 The build also tags the same image as:
@@ -544,8 +588,8 @@ foundation are implemented:
 - relay, DNS, and optional bind-address configuration
 - SIGINT/SIGTERM shutdown with router and endpoint cleanup
 - versioned JSON protocol envelopes in `aiqiezi-proto`
-- JSON Lines `server-info`, `server-check`, `status`, and `ping` commands over
-  `/aiqiezi-json/1`
+- JSON Lines `server-info`, `server-check`, `status`, `vfs-ls`, `vfs-tree`,
+  `vfs-stat`, `vfs-count`, and `ping` commands over `/aiqiezi-json/1`
 - bootstrap password login and `change-password` over `/aiqiezi-auth/1`
 - Argon2id password storage, must-change state, login rate limiting, and
   EndpointId whitelist enforcement at the iroh firewall
@@ -564,13 +608,15 @@ foundation are implemented:
   asynchronous `import` JSON command
 - persistent `blob:<hash>` tags, media-store health checks, and deep
   asset/blob consistency diagnostics
+- PostgreSQL-backed VFS listing, tree, stat, and count commands with JSON and
+  human renderings
 - database-aware `status` and `healthcheck`, including pending-migration refusal
 - Docker runtime image, Compose stack with PostgreSQL, and production
   deployment guide
 - in-process transport, import, media-download, and lock/local control tests
 
 The remaining domains are thumbnails, tags/albums, search indexes, media jobs,
-the Phase 3 client whitelist, and VFS/asset read APIs. Client authorization is
+asset read APIs, and the Phase 3 client whitelist. Client authorization is
 currently file-backed and bootstrap-enrolled. Next phase: the remaining
 Phase 2.4 domain tables and Phase 3 whitelist authorization.
 
