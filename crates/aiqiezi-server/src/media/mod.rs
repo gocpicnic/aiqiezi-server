@@ -92,17 +92,17 @@ impl MediaStore {
         Ok(())
     }
 
-    pub async fn download_from(
+    pub async fn download_from_providers(
         &self,
         endpoint: &Endpoint,
         hash: Hash,
-        provider: EndpointId,
+        providers: Vec<EndpointId>,
     ) -> anyhow::Result<()> {
         let downloader = self.store.downloader(endpoint);
         downloader
-            .download(hash, Shuffled::new(vec![provider]))
+            .download(hash, Shuffled::new(providers))
             .await
-            .context("download blob from importing client")?;
+            .context("download blob from importing clients")?;
         Ok(())
     }
 
@@ -184,7 +184,7 @@ mod tests {
         let server_media = MediaStore::load(server_dir.path()).await.unwrap();
         tokio::time::timeout(
             Duration::from_secs(30),
-            server_media.download_from(&server, client_tag.hash, client.id()),
+            server_media.download_from_providers(&server, client_tag.hash, vec![client.id()]),
         )
         .await
         .expect("blob download timed out")

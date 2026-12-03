@@ -11,7 +11,13 @@ use uuid::Uuid;
 
 use super::Database;
 
+#[allow(dead_code)]
+pub const STORAGE_STATUS_PENDING: &str = "pending";
+pub const STORAGE_STATUS_DOWNLOADING: &str = "downloading";
 pub const STORAGE_STATUS_COMPLETE: &str = "complete";
+#[allow(dead_code)]
+pub const STORAGE_STATUS_FAILED: &str = "failed";
+#[allow(dead_code)]
 pub const STORAGE_STATUS_MISSING: &str = "missing";
 
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
@@ -24,6 +30,9 @@ pub struct AssetRecord {
     pub created_at: DateTime<Utc>,
     pub storage_status: String,
     pub downloaded_at: Option<DateTime<Utc>>,
+    pub download_attempts: i32,
+    pub next_attempt_at: Option<DateTime<Utc>>,
+    pub last_error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
@@ -51,7 +60,8 @@ impl Database {
     pub async fn find_asset_by_hash(&self, hash: &[u8]) -> anyhow::Result<Option<AssetRecord>> {
         sqlx::query_as::<_, AssetRecord>(
             "select id, content_hash, size_bytes, mime_type, created_by, created_at,
-                    storage_status, downloaded_at
+                    storage_status, downloaded_at, download_attempts,
+                    next_attempt_at, last_error
              from assets
              where content_hash = $1",
         )
@@ -64,7 +74,8 @@ impl Database {
     pub async fn find_asset_by_id(&self, id: Uuid) -> anyhow::Result<Option<AssetRecord>> {
         sqlx::query_as::<_, AssetRecord>(
             "select id, content_hash, size_bytes, mime_type, created_by, created_at,
-                    storage_status, downloaded_at
+                    storage_status, downloaded_at, download_attempts,
+                    next_attempt_at, last_error
              from assets
              where id = $1",
         )
@@ -112,10 +123,11 @@ impl Database {
         Ok(FolderResolution::Found(parent))
     }
 
-    /// Insert an asset, or return the existing asset with the same content hash.
+    /// Test helper: insert an asset marked `complete`, or return the existing
+    /// asset with the same content hash.
     ///
-    /// New assets and existing `missing` assets are marked `complete`. The
-    /// returned boolean is `true` when a new asset row was inserted.
+    /// The returned boolean is `true` when a new asset row was inserted.
+    #[cfg(test)]
     pub async fn upsert_asset(
         &self,
         content_hash: &[u8],
@@ -131,7 +143,8 @@ impl Database {
              values ($1, $2, $3, $4, $5, 'complete', now())
              on conflict (content_hash) do nothing
              returning id, content_hash, size_bytes, mime_type, created_by, created_at,
-                       storage_status, downloaded_at",
+                       storage_status, downloaded_at, download_attempts,
+                       next_attempt_at, last_error",
         )
         .bind(Uuid::new_v4())
         .bind(content_hash)
@@ -166,14 +179,156 @@ impl Database {
         }
     }
 
+    /// Queue a content hash for background download.
+    ///
+    /// Existing complete assets are returned unchanged. Existing pending,
+    /// failed, or missing assets are re-queued. An asset already downloading
+    /// is left to the manager.
+    pub async fn queue_asset(
+        &self,
+        content_hash: &[u8],
+        size_bytes: i64,
+        mime_type: Option<&str>,
+        created_by: &[u8],
+    ) -> anyhow::Result<(AssetRecord, bool)> {
+        let inserted = sqlx::query_as::<_, AssetRecord>(
+            "insert into assets (
+                id, content_hash, size_bytes, mime_type, created_by,
+                storage_status, next_attempt_at
+             )
+             values ($1, $2, $3, $4, $5, 'pending', now())
+             on conflict (content_hash) do nothing
+             returning id, content_hash, size_bytes, mime_type, created_by, created_at,
+                       storage_status, downloaded_at, download_attempts,
+                       next_attempt_at, last_error",
+        )
+        .bind(Uuid::new_v4())
+        .bind(content_hash)
+        .bind(size_bytes)
+        .bind(mime_type)
+        .bind(created_by)
+        .fetch_optional(&self.pool)
+        .await
+        .context("queue asset")?;
+
+        if let Some(asset) = inserted {
+            return Ok((asset, true));
+        }
+
+        let existing = self
+            .find_asset_by_hash(content_hash)
+            .await?
+            .context("asset disappeared after conflict")?;
+        if existing.size_bytes != size_bytes {
+            bail!(
+                "asset size mismatch for content hash: existing {} != {}",
+                existing.size_bytes,
+                size_bytes
+            );
+        }
+        if existing.storage_status == STORAGE_STATUS_COMPLETE
+            || existing.storage_status == STORAGE_STATUS_DOWNLOADING
+        {
+            return Ok((existing, false));
+        }
+
+        let asset = self.requeue_asset(existing.id).await?;
+        Ok((asset, false))
+    }
+
+    pub async fn requeue_asset(&self, id: Uuid) -> anyhow::Result<AssetRecord> {
+        sqlx::query_as::<_, AssetRecord>(
+            "update assets
+             set storage_status = 'pending',
+                 next_attempt_at = now(),
+                 last_error = null
+             where id = $1
+             returning id, content_hash, size_bytes, mime_type, created_by, created_at,
+                       storage_status, downloaded_at, download_attempts,
+                       next_attempt_at, last_error",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .context("requeue asset")?
+        .context("asset disappeared while requeueing")
+    }
+
+    /// Atomically claim up to `limit` assets for background download.
+    pub async fn claim_download_candidates(&self, limit: i64) -> anyhow::Result<Vec<AssetRecord>> {
+        sqlx::query_as::<_, AssetRecord>(
+            "update assets
+             set storage_status = 'downloading',
+                 download_attempts = download_attempts + 1
+             where id in (
+                 select id
+                 from assets
+                 where storage_status in ('pending', 'failed')
+                   and (next_attempt_at is null or next_attempt_at <= now())
+                 order by created_at
+                 limit $1
+                 for update skip locked
+             )
+             returning id, content_hash, size_bytes, mime_type, created_by, created_at,
+                       storage_status, downloaded_at, download_attempts,
+                       next_attempt_at, last_error",
+        )
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await
+        .context("claim assets for download")
+    }
+
+    pub async fn reset_downloading_assets(&self) -> anyhow::Result<u64> {
+        let result = sqlx::query(
+            "update assets
+             set storage_status = 'pending',
+                 next_attempt_at = now()
+             where storage_status = 'downloading'",
+        )
+        .execute(&self.pool)
+        .await
+        .context("reset downloading assets")?;
+        Ok(result.rows_affected())
+    }
+
+    pub async fn mark_asset_download_failed(
+        &self,
+        id: Uuid,
+        error: &str,
+        next_attempt_at: DateTime<Utc>,
+    ) -> anyhow::Result<AssetRecord> {
+        sqlx::query_as::<_, AssetRecord>(
+            "update assets
+             set storage_status = 'failed',
+                 last_error = $2,
+                 next_attempt_at = $3
+             where id = $1
+             returning id, content_hash, size_bytes, mime_type, created_by, created_at,
+                       storage_status, downloaded_at, download_attempts,
+                       next_attempt_at, last_error",
+        )
+        .bind(id)
+        .bind(error)
+        .bind(next_attempt_at)
+        .fetch_optional(&self.pool)
+        .await
+        .context("mark asset download failed")?
+        .context("asset disappeared while marking download failed")
+    }
+
     /// Mark an existing asset as present in the media store.
     pub async fn mark_asset_complete(&self, id: Uuid) -> anyhow::Result<AssetRecord> {
         sqlx::query_as::<_, AssetRecord>(
             "update assets
-             set storage_status = 'complete', downloaded_at = now()
+             set storage_status = 'complete',
+                 downloaded_at = now(),
+                 next_attempt_at = null,
+                 last_error = null
              where id = $1
              returning id, content_hash, size_bytes, mime_type, created_by, created_at,
-                       storage_status, downloaded_at",
+                       storage_status, downloaded_at, download_attempts,
+                       next_attempt_at, last_error",
         )
         .bind(id)
         .fetch_optional(&self.pool)
@@ -193,7 +348,8 @@ impl Database {
              set storage_status = $2
              where id = $1
              returning id, content_hash, size_bytes, mime_type, created_by, created_at,
-                       storage_status, downloaded_at",
+                       storage_status, downloaded_at, download_attempts,
+                       next_attempt_at, last_error",
         )
         .bind(id)
         .bind(status)
@@ -266,7 +422,11 @@ impl Database {
 
 #[cfg(test)]
 mod tests {
-    use super::{Database, FolderResolution, STORAGE_STATUS_COMPLETE, STORAGE_STATUS_MISSING};
+    use super::{
+        Database, FolderResolution, STORAGE_STATUS_COMPLETE, STORAGE_STATUS_DOWNLOADING,
+        STORAGE_STATUS_FAILED, STORAGE_STATUS_MISSING, STORAGE_STATUS_PENDING,
+    };
+    use chrono::{Duration, Utc};
     use sqlx::PgPool;
     use uuid::Uuid;
 
@@ -407,5 +567,75 @@ mod tests {
         assert_eq!(complete.id, asset.id);
         assert_eq!(complete.storage_status, STORAGE_STATUS_COMPLETE);
         assert!(complete.downloaded_at.is_some());
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore = "requires PostgreSQL; run `make test-db`"]
+    async fn queue_claim_fail_and_reset(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let owner = [1_u8; 32];
+
+        let (asset, created) = db.queue_asset(&hash(20), 10, None, &owner).await.unwrap();
+        assert!(created);
+        assert_eq!(asset.storage_status, STORAGE_STATUS_PENDING);
+        assert_eq!(asset.download_attempts, 0);
+        assert!(asset.next_attempt_at.is_some());
+
+        let claimed = db.claim_download_candidates(10).await.unwrap();
+        assert_eq!(claimed.len(), 1);
+        assert_eq!(claimed[0].id, asset.id);
+        assert_eq!(claimed[0].storage_status, STORAGE_STATUS_DOWNLOADING);
+        assert_eq!(claimed[0].download_attempts, 1);
+
+        // A claimed asset is not claimed again.
+        assert!(db.claim_download_candidates(10).await.unwrap().is_empty());
+
+        let failed = db
+            .mark_asset_download_failed(
+                asset.id,
+                "provider unavailable",
+                Utc::now() + Duration::seconds(30),
+            )
+            .await
+            .unwrap();
+        assert_eq!(failed.storage_status, STORAGE_STATUS_FAILED);
+        assert_eq!(failed.last_error.as_deref(), Some("provider unavailable"));
+
+        // Backoff: not yet due.
+        assert!(db.claim_download_candidates(10).await.unwrap().is_empty());
+
+        let requeued = db.requeue_asset(asset.id).await.unwrap();
+        assert_eq!(requeued.storage_status, STORAGE_STATUS_PENDING);
+        assert!(requeued.last_error.is_none());
+
+        let claimed = db.claim_download_candidates(1).await.unwrap();
+        assert_eq!(claimed.len(), 1);
+
+        let reset = db.reset_downloading_assets().await.unwrap();
+        assert_eq!(reset, 1);
+        let pending = db.find_asset_by_id(asset.id).await.unwrap().unwrap();
+        assert_eq!(pending.storage_status, STORAGE_STATUS_PENDING);
+
+        let claimed = db.claim_download_candidates(1).await.unwrap();
+        assert_eq!(claimed.len(), 1);
+        let complete = db.mark_asset_complete(asset.id).await.unwrap();
+        assert_eq!(complete.storage_status, STORAGE_STATUS_COMPLETE);
+        assert!(complete.next_attempt_at.is_none());
+        assert!(complete.last_error.is_none());
+        assert!(complete.downloaded_at.is_some());
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore = "requires PostgreSQL; run `make test-db`"]
+    async fn complete_assets_are_not_queued(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let owner = [1_u8; 32];
+        let (complete, _) = db.upsert_asset(&hash(21), 10, None, &owner).await.unwrap();
+
+        let (asset, created) = db.queue_asset(&hash(21), 10, None, &owner).await.unwrap();
+        assert!(!created);
+        assert_eq!(asset.id, complete.id);
+        assert_eq!(asset.storage_status, STORAGE_STATUS_COMPLETE);
+        assert!(db.claim_download_candidates(10).await.unwrap().is_empty());
     }
 }

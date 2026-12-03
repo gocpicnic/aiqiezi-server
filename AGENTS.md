@@ -85,6 +85,8 @@ crates/aiqiezi-server/src/
 │   └── assets.rs
 ├── media/                     # iroh-blobs store and downloader
 │   └── mod.rs
+├── downloads/                 # PostgreSQL-backed asset download manager
+│   └── mod.rs
 ├── json_handler/
 │   ├── mod.rs                 # iroh JSON framing and handler only
 │   └── commands/                  # iroh JSON command handlers
@@ -209,32 +211,38 @@ create index clients_enabled_idx on clients(enabled);
 ## Import protocol
 
 - The client is the iroh-blobs provider. It imports the local file into its
-  `FsStore` and keeps a `TempTag` alive while the server pulls the blob.
-- The server never accepts iroh-blobs push requests for import. It uses
-  `Downloader` against the EndpointId of the JSON connection.
+  `FsStore` and keeps a persistent `import/<hash>` tag while the server pulls
+  the blob. The tag is removed when the server reports skip or register.
+- The server never accepts iroh-blobs push requests for import. Its background
+  download manager uses `Downloader` against all whitelisted clients, preferring
+  `assets.created_by` and then trying a shuffled list.
 - One JSON `import` request handles one file or one folder. The client walks
   directories and sends folders in pre-order before their files.
+- Import is asynchronous. The server inserts or re-queues PostgreSQL metadata
+  with `storage_status = 'pending'` and returns `queued`; the client does not
+  wait for the blob transfer.
 - The server preflights `assets.storage_status` and the VFS path from
   PostgreSQL. It does not query the blob store on a normal import check.
-- `assets.storage_status` is `complete` or `missing`; `downloaded_at` records
-  the successful download time.
-- Skip only when the path exists and points to the same content hash with
-  `storage_status = 'complete'`.
-- Content is complete but the path is missing: register the VFS node without
+- `assets.storage_status` is `pending`, `downloading`, `complete`, `failed`, or
+  `missing`; `downloaded_at` records the successful download time.
+- Skip only when the path exists, points to the same content hash, and the asset
+  is `complete`.
+- Content is `complete` but the path is missing: register the VFS node without
   transferring bytes.
-- Content is missing, or the asset is marked `missing`: download from the
-  client, verify the BLAKE3 hash and size, mark the asset `complete`, then
-  insert metadata.
-- PostgreSQL is the preflight source of truth. If a blob is physically lost
-  while marked complete, an explicit reconciliation command must mark it
-  missing; do not silently trust the blob store or add automatic GC.
+- Content is absent, `pending`, `failed`, or `missing`: insert or re-queue the
+  asset and return `queued`. The download manager verifies the BLAKE3 hash and
+  size, tags the blob, and marks the asset `complete`.
+- PostgreSQL is the preflight and work-queue source of truth. If a blob is
+  physically lost while marked complete, an explicit reconciliation command
+  must mark it missing; do not silently trust the blob store or add automatic
+  GC.
 - Same path with different content is a conflict. Do not silently replace or
   duplicate the active VFS path.
 - `assets.content_hash` is unique; `vfs_nodes` has one active node per
   `(parent, name)` and uses a partial unique index for soft deletion.
 - The client exits nonzero when any entry is a conflict or error.
-- Do not write VFS or transfer metadata on the client before the server
-  verifies the blob.
+- The server owns all transfer and VFS metadata. Clients never write PostgreSQL
+  and never wait for a download before returning.
 
 ## Media storage rules
 
@@ -250,7 +258,8 @@ create index clients_enabled_idx on clients(enabled);
   store. Use explicit maintenance/cleanup when it exists.
 - Treat `blob:<hash>` tags as registration/audit metadata, not a background
   GC policy.
-- Use temporary tags for in-flight imports.
+- Use persistent `import/<hash>` tags on clients for queued imports, and
+  temporary tags only for short-lived local operations.
 - Do not enable iroh-blobs push requests for imports.
 - Test restore, not just backup.
 
@@ -459,11 +468,14 @@ For Markdown use an HTML comment with the same content.
 - Unit-test protocol encoding, pagination, validation, and storage helpers.
 - Integration-test PostgreSQL migrations and repository queries against a
   disposable database.
-- Test import preflight for skip, register, upload, conflict, and missing
+- Test import preflight for skip, register, queued, conflict, and missing
   parents.
+- Test the download queue: claim, complete, failure backoff, interrupted
+  `downloading` reset, and re-queueing `failed` or `missing` assets.
 - Test import path traversal and empty/control-character names.
 - Test asset deduplication, VFS name conflicts, and blob size mismatches.
 - Test the client-provider / server-downloader transport end to end.
+- Test that all whitelisted clients are used as download providers.
 - Test that the server does not accept iroh-blobs push requests for import.
 - PostgreSQL integration tests are ignored by default so `cargo test` stays
   self-contained. Run them with `make test-db`; CI starts PostgreSQL and runs

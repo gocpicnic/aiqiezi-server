@@ -1,6 +1,6 @@
 [package]
 name = "aiqiezi-server"
-version = "0.3.2"
+version = "0.4.0"
 edition = "2021"
 license = "AGPL-3.0"
 description = "Single-backend photo and video archive server"
@@ -10,6 +10,7 @@ repository = "https://github.com/gocpicnic/aiqiezi-server"
 aiqiezi-proto = { path = "../aiqiezi-proto" }
 anyhow = "1"
 argon2 = "0.5"
+chrono = "0.4"
 clap = { version = "4", features = ["derive"] }
 iroh = "1.0"
 iroh-blobs = { version = "0.103", features = ["fs-store"] }

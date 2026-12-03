@@ -77,6 +77,15 @@ pub async fn run(config: &Config) -> anyhow::Result<()> {
         "aiqiezi-server is running"
     );
 
+    let downloads_task = tokio::spawn(crate::downloads::run(
+        db.clone(),
+        media.clone(),
+        running_endpoint.endpoint(),
+        running_endpoint.auth(),
+        running_endpoint.download_notify(),
+        shutdown.clone(),
+    ));
+
     let mut local_task = tokio::spawn(local_control.serve());
     let mut signal_task = tokio::spawn(wait_for_signal(shutdown.clone()));
     let mut local_finished = false;
@@ -91,6 +100,10 @@ pub async fn run(config: &Config) -> anyhow::Result<()> {
 
     shutdown.trigger();
     signal_task.abort();
+
+    if let Err(error) = downloads_task.await {
+        warn!("asset download manager task failed: {error}");
+    }
 
     if !local_finished {
         if let Err(error) = local_task.await {

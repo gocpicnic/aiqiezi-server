@@ -6,6 +6,7 @@
 */
 
 use std::path::Path;
+use std::sync::Arc;
 
 use aiqiezi_proto::{ALPN_AUTH, ALPN_JSON};
 use anyhow::Context;
@@ -14,6 +15,7 @@ use iroh::endpoint::presets;
 use iroh::{Endpoint, RelayMap, RelayMode, SecretKey};
 use iroh_mdns_address_lookup::MdnsAddressLookup;
 use iroh_tickets::endpoint::EndpointTicket;
+use tokio::sync::Notify;
 use tracing::info;
 use url::Url;
 
@@ -200,6 +202,7 @@ pub struct RunningEndpoint {
     endpoint: Endpoint,
     router: iroh::protocol::Router,
     auth: AuthState,
+    download_notify: Arc<Notify>,
 }
 
 impl RunningEndpoint {
@@ -209,6 +212,14 @@ impl RunningEndpoint {
 
     pub fn auth(&self) -> AuthState {
         self.auth.clone()
+    }
+
+    pub fn endpoint(&self) -> iroh::Endpoint {
+        self.endpoint.clone()
+    }
+
+    pub fn download_notify(&self) -> Arc<Notify> {
+        self.download_notify.clone()
     }
 
     pub async fn shutdown(self) -> anyhow::Result<()> {
@@ -236,7 +247,13 @@ pub async fn start(
     save_endpoint_ticket(config, &endpoint)?;
     info!("endpoint ticket saved");
 
-    let handler = JsonHandler::new(endpoint.clone(), db, Some(media.clone()));
+    let download_notify = Arc::new(Notify::new());
+    let handler = JsonHandler::with_download_notify(
+        endpoint.clone(),
+        db,
+        Some(media.clone()),
+        download_notify.clone(),
+    );
     let auth_handler = AuthHandler::new(auth.clone());
     let blobs = media.protocol();
     let router = iroh::protocol::Router::builder(endpoint.clone())
@@ -255,6 +272,7 @@ pub async fn start(
         endpoint,
         router,
         auth,
+        download_notify,
     })
 }
 

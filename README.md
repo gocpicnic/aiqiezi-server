@@ -264,32 +264,43 @@ changing the database.
 ## Import
 
 The client command is `aiqiezi import <path>` and accepts either a file or a
-directory. The client imports the file into its local iroh-blobs `FsStore` and
-sends the content hash, VFS path, size, MIME type, and source timestamps to the
-server over `/aiqiezi-json/1`.
+directory. The client imports the file into its local iroh-blobs `FsStore`,
+computes the BLAKE3 hash, creates a persistent `import/<hash>` tag, and sends
+the content hash, VFS path, size, MIME type, and source timestamps to the
+server over `/aiqiezi-json/1`. The client returns as soon as PostgreSQL accepts
+the request; it does not wait for the blob transfer.
 
-The server is the iroh-blobs consumer: it uses `Downloader` against the
-EndpointId of the JSON connection. It does not accept iroh-blobs push requests
-for imports.
+The server is the iroh-blobs consumer. Its background download manager uses
+`Downloader` against all whitelisted clients, preferring the client that
+created the asset and then trying a shuffled whitelist. It does not accept
+iroh-blobs push requests for imports.
 
-Before transferring anything, the server checks PostgreSQL
-`assets.storage_status` and the VFS path. It does not query the blob store on
-a normal import check:
+The server preflight uses PostgreSQL `assets.storage_status` and the VFS path.
+It does not query the blob store on a normal import check:
 
 - same path and same content, storage status `complete`: skip;
 - content complete but the path is missing: register the VFS node only;
-- content missing, or storage status `missing`: download, verify the BLAKE3
-  hash and size, mark the asset `complete`, then insert;
+- content absent, `pending`, `failed`, or `missing`: insert or re-queue the
+  asset with `pending`, insert the VFS node, and return `queued`;
 - same path with different content: conflict.
 
-`assets.storage_status` is `complete` or `missing`, and `downloaded_at` records
-the successful download time. PostgreSQL is the preflight source of truth; a
-separate explicit reconciliation command will mark physically missing blobs as
-`missing`.
+`assets.storage_status` is `pending`, `downloading`, `complete`, `failed`, or
+`missing`. The download manager claims due `pending` and `failed` rows with
+`FOR UPDATE SKIP LOCKED`, verifies the BLAKE3 hash and size, creates the
+persistent `blob:<hash>` tag, and marks the asset `complete` with
+`downloaded_at`. Failures record `last_error` and retry with a 30-second to
+1-hour exponential backoff. On startup, interrupted `downloading` rows are
+reset to `pending`. `missing` rows are re-queued by a later import or an
+explicit reconciliation; they are not downloaded automatically.
+
+The client keeps its `import/<hash>` tag while the asset is queued and removes
+it when the server reports `skip` or `register`. The source file must remain
+unchanged and the client daemon must stay running until the download finishes,
+because the client imports local files by reference (`TryReference`).
 
 Directories are walked by the client. Folders are sent before their files, and
-one JSON `import` request handles one entry. The first version is synchronous
-and sequential; a persistent import queue is deferred.
+one JSON `import` request handles one entry. Entries are submitted
+sequentially, and each file is queued independently for background download.
 
 Each verified blob receives a persistent `blob:<hash>` tag. The server does
 not run automatic garbage collection; these tags are registration/audit
@@ -375,7 +386,7 @@ the binary. Check it with:
 
 ```bash
 make version
-# aiqiezi-server 0.3.2 (build 20261203080334)
+# aiqiezi-server 0.4.0 (build <YYYYMMDDHHMMSS>)
 ```
 
 Run the daemon manually:
@@ -416,8 +427,8 @@ The build reads the manual semantic version from Cargo metadata and adds the
 UTC build timestamp, for example:
 
 ```text
-ghcr.io/gocpicnic/aiqiezi-server:v0.3.2
-ghcr.io/gocpicnic/aiqiezi-server:v0.3.2-20261203080334
+ghcr.io/gocpicnic/aiqiezi-server:v0.4.0
+ghcr.io/gocpicnic/aiqiezi-server:v0.4.0-<YYYYMMDDHHMMSS>
 ```
 
 The build also tags the same image as:
@@ -523,9 +534,10 @@ foundation are implemented:
 - `clients` schema and repository groundwork
 - `assets` and `vfs_nodes` schema with hash deduplication and active-path
   uniqueness
-- `assets.storage_status`/`downloaded_at` and PostgreSQL-only import preflight
-- iroh-blobs media store, client-provider downloads, and the `import` JSON
-  command
+- `assets.storage_status` download queue, `downloaded_at`, retry backoff, and
+  PostgreSQL-only import preflight
+- iroh-blobs media store, all-whitelist client-provider downloads, and the
+  asynchronous `import` JSON command
 - persistent `blob:<hash>` tags and media-store health checks
 - database-aware `status` and `healthcheck`, including pending-migration refusal
 - Docker runtime image, Compose stack with PostgreSQL, and production
@@ -533,9 +545,9 @@ foundation are implemented:
 - in-process transport, import, media-download, and lock/local control tests
 
 The remaining domains are thumbnails, tags/albums, search indexes, media jobs,
-the Phase 3 client whitelist, and a persistent import queue. Client
-authorization is currently file-backed and bootstrap-enrolled. Next phase:
-the remaining Phase 2.4 domain tables and Phase 3 whitelist authorization.
+the Phase 3 client whitelist, and VFS/asset read APIs. Client authorization is
+currently file-backed and bootstrap-enrolled. Next phase: the remaining
+Phase 2.4 domain tables and Phase 3 whitelist authorization.
 
 ## Documentation
 

@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// The wire protocol version.
-pub const PROTOCOL_VERSION: u16 = 1;
+pub const PROTOCOL_VERSION: u16 = 2;
 
 /// ALPN used for JSON control and metadata requests.
 pub const ALPN_JSON: &[u8] = b"/aiqiezi-json/1";
@@ -35,6 +35,7 @@ pub enum ImportAction {
     Skip,
     Register,
     Upload,
+    Queued,
     Create,
     Conflict,
     ParentMissing,
@@ -205,7 +206,11 @@ mod tests {
 
     #[test]
     fn request_params_default_to_null() {
-        let request: Request = serde_json::from_str(r#"{"version":1,"command":"status"}"#).unwrap();
+        let request: Request = serde_json::from_str(&format!(
+            r#"{{"version":{},"command":"status"}}"#,
+            PROTOCOL_VERSION
+        ))
+        .unwrap();
 
         assert_eq!(request.version, PROTOCOL_VERSION);
         assert_eq!(request.request_id, None);

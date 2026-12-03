@@ -12,14 +12,12 @@ use iroh::EndpointId;
 use iroh_blobs::Hash;
 use serde_json::Value;
 use sqlx::types::chrono::{DateTime, Utc};
+use tokio::sync::Notify;
 use uuid::Uuid;
 
-use crate::db::assets::{
-    AssetRecord, FolderResolution, VfsNodeRecord, STORAGE_STATUS_COMPLETE, STORAGE_STATUS_MISSING,
-};
+use crate::db::assets::{AssetRecord, FolderResolution, VfsNodeRecord, STORAGE_STATUS_COMPLETE};
 use crate::db::Database;
 use crate::json_handler::JsonState;
-use crate::media::MediaStore;
 
 pub(super) async fn handle(
     state: &JsonState,
@@ -37,13 +35,6 @@ pub(super) async fn handle(
             request_id,
             error_codes::DATABASE_UNAVAILABLE,
             "database is not available",
-        );
-    };
-    let Some(media) = state.media.as_ref() else {
-        return Response::error(
-            request_id,
-            error_codes::STORAGE_UNAVAILABLE,
-            "media storage is not available",
         );
     };
 
@@ -116,9 +107,8 @@ pub(super) async fn handle(
         }
         ImportKind::File => {
             import_file(
-                state,
                 db,
-                media,
+                &state.download_notify,
                 remote_id,
                 parent_id,
                 &name,
@@ -228,9 +218,8 @@ async fn import_folder(
 
 #[allow(clippy::too_many_arguments)]
 async fn import_file(
-    state: &JsonState,
     db: &Database,
-    media: &MediaStore,
+    download_notify: &Notify,
     remote_id: EndpointId,
     parent_id: Option<Uuid>,
     name: &str,
@@ -288,82 +277,71 @@ async fn import_file(
             return conflict_with_asset(request_id, path, &node, &asset);
         }
 
-        if asset.storage_status == STORAGE_STATUS_MISSING {
-            if params.check_only {
-                return result(
-                    request_id,
-                    ImportResult {
-                        action: ImportAction::Upload,
-                        executed: false,
-                        transferred: false,
-                        path,
-                        asset_id: Some(asset.id.to_string()),
-                        vfs_node_id: Some(node.id.to_string()),
-                        content_hash: Some(hash.to_hex()),
-                        size_bytes: Some(size),
-                        existing_content_hash: Some(hash.to_hex()),
-                        message: Some("asset is marked missing from media storage".to_string()),
-                    },
-                );
-            }
-
-            let Some(endpoint) = state.endpoint.as_ref() else {
-                return Response::error(
-                    request_id,
-                    error_codes::ENDPOINT_UNAVAILABLE,
-                    "server endpoint is not available",
-                );
-            };
-            if let Err(error) = media.download_from(endpoint, hash, remote_id).await {
-                return storage_error(request_id, error);
-            }
-            if let Err(error) = media.verify_blob(hash, size).await {
-                return storage_error(request_id, error);
-            }
-            if let Err(error) = media.ensure_tag(hash).await {
-                return storage_error(request_id, error);
-            }
-            if let Err(error) = db.mark_asset_complete(asset.id).await {
-                return internal(request_id, error);
-            }
+        if asset.storage_status == STORAGE_STATUS_COMPLETE {
             return result(
                 request_id,
                 ImportResult {
-                    action: ImportAction::Upload,
-                    executed: true,
-                    transferred: true,
+                    action: ImportAction::Skip,
+                    executed: false,
+                    transferred: false,
                     path,
                     asset_id: Some(asset.id.to_string()),
                     vfs_node_id: Some(node.id.to_string()),
                     content_hash: Some(hash.to_hex()),
                     size_bytes: Some(size),
                     existing_content_hash: Some(hash.to_hex()),
-                    message: Some("asset was missing and has been downloaded".to_string()),
+                    message: None,
                 },
             );
         }
 
-        if asset.storage_status != STORAGE_STATUS_COMPLETE {
-            return internal_message(
+        if params.check_only {
+            return queued_result(
                 request_id,
-                format!("unexpected asset storage status: {}", asset.storage_status),
+                path,
+                &hash,
+                size,
+                Some(&asset),
+                Some(&node),
+                false,
             );
         }
 
-        return result(
+        let asset = match db
+            .queue_asset(hash_bytes, size_i64, mime_type, remote_id.as_bytes())
+            .await
+        {
+            Ok((asset, _)) => asset,
+            Err(error) => return conflict(request_id, path, error.to_string()),
+        };
+
+        if asset.storage_status == STORAGE_STATUS_COMPLETE {
+            return result(
+                request_id,
+                ImportResult {
+                    action: ImportAction::Skip,
+                    executed: false,
+                    transferred: false,
+                    path,
+                    asset_id: Some(asset.id.to_string()),
+                    vfs_node_id: Some(node.id.to_string()),
+                    content_hash: Some(hash.to_hex()),
+                    size_bytes: Some(size),
+                    existing_content_hash: Some(hash.to_hex()),
+                    message: Some("content completed while queueing".to_string()),
+                },
+            );
+        }
+
+        download_notify.notify_one();
+        return queued_result(
             request_id,
-            ImportResult {
-                action: ImportAction::Skip,
-                executed: false,
-                transferred: false,
-                path,
-                asset_id: Some(asset.id.to_string()),
-                vfs_node_id: Some(node.id.to_string()),
-                content_hash: Some(hash.to_hex()),
-                size_bytes: Some(size),
-                existing_content_hash: Some(hash.to_hex()),
-                message: None,
-            },
+            path,
+            &hash,
+            size,
+            Some(&asset),
+            Some(&node),
+            true,
         );
     }
 
@@ -383,17 +361,17 @@ async fn import_file(
         }
     }
 
-    let content_ready = asset
+    let complete = asset
         .as_ref()
         .is_some_and(|asset| asset.storage_status == STORAGE_STATUS_COMPLETE);
     if params.check_only {
         return result(
             request_id,
             ImportResult {
-                action: if content_ready {
+                action: if complete {
                     ImportAction::Register
                 } else {
-                    ImportAction::Upload
+                    ImportAction::Queued
                 },
                 executed: false,
                 transferred: false,
@@ -402,23 +380,18 @@ async fn import_file(
                 vfs_node_id: None,
                 content_hash: Some(hash.to_hex()),
                 size_bytes: Some(size),
-                existing_content_hash: Some(hash.to_hex()),
-                message: None,
+                existing_content_hash: asset.as_ref().map(|_| hash.to_hex()),
+                message: Some(if complete {
+                    "content is already complete; register the path".to_string()
+                } else {
+                    "content will be queued for background download".to_string()
+                }),
             },
         );
     }
 
-    if content_ready {
-        if let Err(error) = media.ensure_tag(hash).await {
-            return storage_error(request_id, error);
-        }
-        let asset = match db
-            .upsert_asset(hash_bytes, size_i64, mime_type, remote_id.as_bytes())
-            .await
-        {
-            Ok((asset, _)) => asset,
-            Err(error) => return conflict(request_id, path, error.to_string()),
-        };
+    if complete {
+        let asset = asset.expect("complete asset");
         return insert_file_result(
             db,
             parent_id,
@@ -434,28 +407,19 @@ async fn import_file(
         .await;
     }
 
-    let Some(endpoint) = state.endpoint.as_ref() else {
-        return Response::error(
-            request_id,
-            error_codes::ENDPOINT_UNAVAILABLE,
-            "server endpoint is not available",
-        );
-    };
-    if let Err(error) = media.download_from(endpoint, hash, remote_id).await {
-        return storage_error(request_id, error);
-    }
-    if let Err(error) = media.verify_blob(hash, size).await {
-        return storage_error(request_id, error);
-    }
-    if let Err(error) = media.ensure_tag(hash).await {
-        return storage_error(request_id, error);
-    }
     let asset = match db
-        .upsert_asset(hash_bytes, size_i64, mime_type, remote_id.as_bytes())
+        .queue_asset(hash_bytes, size_i64, mime_type, remote_id.as_bytes())
         .await
     {
         Ok((asset, _)) => asset,
         Err(error) => return conflict(request_id, path, error.to_string()),
+    };
+
+    let action = if asset.storage_status == STORAGE_STATUS_COMPLETE {
+        ImportAction::Register
+    } else {
+        download_notify.notify_one();
+        ImportAction::Queued
     };
     insert_file_result(
         db,
@@ -465,11 +429,37 @@ async fn import_file(
         asset,
         source_created_at,
         source_modified_at,
-        ImportAction::Upload,
-        true,
+        action,
+        false,
         request_id,
     )
     .await
+}
+
+fn queued_result(
+    request_id: Option<String>,
+    path: String,
+    hash: &Hash,
+    size: u64,
+    asset: Option<&AssetRecord>,
+    node: Option<&VfsNodeRecord>,
+    executed: bool,
+) -> Response {
+    result(
+        request_id,
+        ImportResult {
+            action: ImportAction::Queued,
+            executed,
+            transferred: false,
+            path,
+            asset_id: asset.map(|asset| asset.id.to_string()),
+            vfs_node_id: node.map(|node| node.id.to_string()),
+            content_hash: Some(hash.to_hex()),
+            size_bytes: Some(size),
+            existing_content_hash: asset.map(|_| hash.to_hex()),
+            message: Some("content is queued for background download".to_string()),
+        },
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -511,21 +501,32 @@ async fn insert_file_result(
             },
         ),
         Ok(None) => match db.find_vfs_child(parent_id, name).await {
-            Ok(Some(node)) if node.kind == "file" && node.asset_id == Some(asset.id) => result(
-                request_id,
-                ImportResult {
-                    action: ImportAction::Skip,
-                    executed: false,
-                    transferred,
-                    path,
-                    asset_id: Some(asset.id.to_string()),
-                    vfs_node_id: Some(node.id.to_string()),
-                    content_hash: Some(hash_hex(&asset.content_hash)),
-                    size_bytes: u64::try_from(asset.size_bytes).ok(),
-                    existing_content_hash: Some(hash_hex(&asset.content_hash)),
-                    message: Some("path was created concurrently".to_string()),
-                },
-            ),
+            Ok(Some(node)) if node.kind == "file" && node.asset_id == Some(asset.id) => {
+                let queued = action == ImportAction::Queued;
+                result(
+                    request_id,
+                    ImportResult {
+                        action: if queued {
+                            ImportAction::Queued
+                        } else {
+                            ImportAction::Skip
+                        },
+                        executed: false,
+                        transferred,
+                        path,
+                        asset_id: Some(asset.id.to_string()),
+                        vfs_node_id: Some(node.id.to_string()),
+                        content_hash: Some(hash_hex(&asset.content_hash)),
+                        size_bytes: u64::try_from(asset.size_bytes).ok(),
+                        existing_content_hash: Some(hash_hex(&asset.content_hash)),
+                        message: Some(if queued {
+                            "path was created concurrently and content is queued".to_string()
+                        } else {
+                            "path was created concurrently".to_string()
+                        }),
+                    },
+                )
+            }
             Ok(Some(node)) => folder_conflict(request_id, path, &node),
             Ok(None) => internal_message(request_id, "file path disappeared after conflict"),
             Err(error) => internal(request_id, error),
@@ -685,19 +686,10 @@ fn internal_message(request_id: Option<String>, message: impl Into<String>) -> R
     Response::error(request_id, error_codes::INTERNAL, message)
 }
 
-fn storage_error(request_id: Option<String>, error: anyhow::Error) -> Response {
-    tracing::warn!("import media operation failed: {error:#}");
-    Response::error(
-        request_id,
-        error_codes::STORAGE_UNAVAILABLE,
-        format!("media storage operation failed: {error:#}"),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::handle;
-    use crate::db::assets::STORAGE_STATUS_MISSING;
+    use crate::db::assets::{STORAGE_STATUS_MISSING, STORAGE_STATUS_PENDING};
     use crate::db::Database;
     use crate::json_handler::JsonState;
     use crate::media::MediaStore;
@@ -718,6 +710,7 @@ mod tests {
             db: Some(db.clone()),
             media: Some(media),
             endpoint: None,
+            download_notify: std::sync::Arc::new(tokio::sync::Notify::new()),
         };
         (state, db, media_dir)
     }
@@ -800,7 +793,7 @@ mod tests {
         let params = file_params(&tag.hash, 5, "/photo.txt", true);
 
         let checked = result(handle(&state, owner(), Some("1".to_string()), &params).await);
-        assert_eq!(checked.action, ImportAction::Upload);
+        assert_eq!(checked.action, ImportAction::Queued);
         assert!(!checked.executed);
         assert!(db
             .find_vfs_child(None, "photo.txt")
@@ -816,13 +809,51 @@ mod tests {
 
     #[sqlx::test(migrations = "../../migrations")]
     #[ignore = "requires PostgreSQL; run `make test-db`"]
-    async fn reports_upload_when_blob_is_absent(pool: PgPool) {
+    async fn reports_queued_when_blob_is_absent(pool: PgPool) {
         let (state, _db, _dir) = state(pool).await;
         let hash = Hash::new(b"not on the server");
         let params = file_params(&hash, 18, "/photo.txt", true);
 
         let checked = result(handle(&state, owner(), Some("1".to_string()), &params).await);
-        assert_eq!(checked.action, ImportAction::Upload);
+        assert_eq!(checked.action, ImportAction::Queued);
+        assert!(!checked.executed);
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore = "requires PostgreSQL; run `make test-db`"]
+    async fn import_queues_missing_content_and_registers_the_path(pool: PgPool) {
+        let (state, db, _dir) = state(pool).await;
+        let hash = Hash::new(b"queued content");
+        let params = file_params(&hash, 14, "/photo.txt", false);
+
+        let queued = result(handle(&state, owner(), Some("1".to_string()), &params).await);
+        assert_eq!(queued.action, ImportAction::Queued);
+        assert!(queued.executed);
+
+        let asset = db
+            .find_asset_by_hash(hash.as_bytes())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(asset.storage_status, STORAGE_STATUS_PENDING);
+        assert_eq!(asset.download_attempts, 0);
+        assert!(asset.next_attempt_at.is_some());
+        assert!(asset.downloaded_at.is_none());
+
+        let node = db.find_vfs_child(None, "photo.txt").await.unwrap().unwrap();
+        assert_eq!(node.kind, "file");
+        assert_eq!(node.asset_id, Some(asset.id));
+
+        let checked = result(
+            handle(
+                &state,
+                owner(),
+                Some("2".to_string()),
+                &file_params(&hash, 14, "/photo.txt", true),
+            )
+            .await,
+        );
+        assert_eq!(checked.action, ImportAction::Queued);
         assert!(!checked.executed);
     }
 
@@ -973,7 +1004,7 @@ mod tests {
 
     #[sqlx::test(migrations = "../../migrations")]
     #[ignore = "requires PostgreSQL; run `make test-db`"]
-    async fn missing_status_requests_upload(pool: PgPool) {
+    async fn missing_status_queues_download(pool: PgPool) {
         let (state, db, _dir) = state(pool).await;
         let remote = owner();
         let hash = Hash::new(b"hello");
@@ -998,7 +1029,7 @@ mod tests {
             )
             .await,
         );
-        assert_eq!(checked.action, ImportAction::Upload);
+        assert_eq!(checked.action, ImportAction::Queued);
         assert!(!checked.executed);
     }
 

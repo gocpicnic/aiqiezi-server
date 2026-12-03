@@ -71,11 +71,12 @@ dependencies = [
 
 [[package]]
 name = "aiqiezi-server"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "aiqiezi-proto",
  "anyhow",
  "argon2",
+ "chrono",
  "clap",
  "iroh",
  "iroh-blobs",

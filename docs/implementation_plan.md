@@ -16,7 +16,8 @@ Completed: Phase 0, Phase 0B, Phase 1, Phase 1B daemon infrastructure
 Phase 1C bootstrap password authentication, the Phase 2 PostgreSQL foundation
 (connection pool, migration workflow, `clients` schema, repository, and
 database-aware status/health checks), and Phase 2.4 asset/VFS metadata plus the
-client-provider import command.
+asynchronous PostgreSQL-backed import queue and all-whitelist client-provider
+download manager.
 
 Docker runtime image, Compose stack, entrypoint, and manual build/push/save
 workflow are implemented ahead of the main phase order. Docker image tags use
@@ -24,8 +25,8 @@ the Cargo package version plus a `YYYYMMDDHHMMSS` UTC build timestamp. CI image
 publishing is still deferred.
 
 Deferred: remaining Phase 2.4 tables (`meta_entries`, `asset_search`,
-`upload_sessions`, `media_jobs`), thumbnails/search/read APIs, the Phase 3
-PostgreSQL whitelist, and a persistent import queue.
+`upload_sessions`, `media_jobs`), thumbnails/search/read APIs, and the Phase 3
+PostgreSQL whitelist.
 
 Next: remaining Phase 2.4 tables and Phase 3 whitelist authorization.
 
@@ -678,20 +679,34 @@ Implemented:
 
 - `import` JSON command for one file or one folder per request;
 - client-provider / server-`Downloader` transfer;
-- preflight actions `skip`, `register`, `upload`, `conflict`, and
+- preflight actions `skip`, `register`, `queued`, `conflict`, and
   `parent_missing`;
 - content-hash deduplication in `assets`;
-- `assets.storage_status` (`complete`/`missing`) and `downloaded_at`;
+- `assets.storage_status` (`pending`, `downloading`, `complete`, `failed`,
+  `missing`) and `downloaded_at`;
 - PostgreSQL-only import preflight (no blob-store query on normal checks);
 - active-path uniqueness in `vfs_nodes`;
 - persistent `blob:<hash>` tags and media-store health checks;
-- server tests for skip, register, upload decisions, conflicts, paths, and the
-  downloader transport.
+- server tests for skip, register, queued decisions, conflicts, and paths.
+
+### Step 2.4b — Asynchronous import queue
+
+Implemented:
+
+- `import` inserts or re-queues `pending` assets and returns `queued` without
+  waiting for the blob transfer;
+- background download manager polls PostgreSQL and wakes on new imports;
+- claims due `pending`/`failed` rows with `FOR UPDATE SKIP LOCKED`;
+- downloads from all whitelisted clients, preferring `assets.created_by`;
+- verifies BLAKE3 hash and size, tags `blob:<hash>`, and marks `complete`;
+- records `last_error` and retries with 30-second to 1-hour backoff;
+- resets interrupted `downloading` rows to `pending` on startup;
+- client keeps a persistent `import/<hash>` tag while queued.
 
 Deferred:
 
-- persistent import queue and status;
-- parallel imports;
+- `import --wait` and a dedicated import-status read API;
+- parallel client-side submissions;
 - thumbnails, EXIF, and metadata extraction;
 - `import-dir` batching at the server API level.
 
@@ -1243,6 +1258,8 @@ Implemented:
   schema, database-aware status/health checks, and the clients repository;
 - Phase 2.4a — `assets`/`vfs_nodes` schema, client-provider import, server
   `Downloader`, persistent blob tags, and import tests;
+- Phase 2.4b — asynchronous PostgreSQL import queue, all-whitelist background
+  download manager, retry backoff, and interrupted-download recovery;
 - Docker runtime image, Compose stack, and deployment documentation.
 
 Not implemented yet:
@@ -1250,6 +1267,6 @@ Not implemented yet:
 - remaining Phase 2.4 tables (`meta_entries`, `asset_search`,
   `upload_sessions`, `media_jobs`);
 - Phase 3 PostgreSQL-backed client whitelist administration;
-- thumbnails, search, read APIs, and a persistent import queue.
+- thumbnails, search, and read APIs.
 
 Next: remaining Phase 2.4 tables and Phase 3 whitelist authorization.

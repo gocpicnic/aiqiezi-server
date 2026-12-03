@@ -11,6 +11,7 @@ mod cli_commands;
 mod config;
 mod daemon;
 mod db;
+mod downloads;
 mod endpoint;
 mod error;
 mod firewall;

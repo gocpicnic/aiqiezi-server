@@ -175,6 +175,16 @@ impl AuthState {
             .len()
     }
 
+    pub fn client_ids(&self) -> Vec<EndpointId> {
+        self.data
+            .read()
+            .expect("auth state lock poisoned")
+            .clients
+            .iter()
+            .copied()
+            .collect()
+    }
+
     pub fn is_client_allowed(&self, endpoint_id: &EndpointId) -> bool {
         self.data
             .read()

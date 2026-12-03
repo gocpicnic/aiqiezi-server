@@ -6,12 +6,14 @@
 */
 
 use std::fmt;
+use std::sync::Arc;
 use std::time::Instant;
 
 use aiqiezi_proto::{error_codes, Request, Response, PROTOCOL_VERSION};
 use iroh::endpoint::Connection;
 use iroh::protocol::{AcceptError, ProtocolHandler};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::Notify;
 use tracing::{debug, warn};
 
 use crate::db::Database;
@@ -26,13 +28,15 @@ pub(crate) struct JsonState {
     pub(crate) db: Option<Database>,
     pub(crate) media: Option<MediaStore>,
     pub(crate) endpoint: Option<iroh::Endpoint>,
+    pub(crate) download_notify: Arc<Notify>,
 }
 
 impl JsonState {
-    pub(crate) fn new(
+    pub(crate) fn with_download_notify(
         endpoint: iroh::Endpoint,
         db: Option<Database>,
         media: Option<MediaStore>,
+        download_notify: Arc<Notify>,
     ) -> Self {
         Self {
             endpoint_id: endpoint.id(),
@@ -40,6 +44,7 @@ impl JsonState {
             db,
             media,
             endpoint: Some(endpoint),
+            download_notify,
         }
     }
 }
@@ -63,9 +68,19 @@ pub struct JsonHandler {
 }
 
 impl JsonHandler {
+    #[cfg(test)]
     pub fn new(endpoint: iroh::Endpoint, db: Option<Database>, media: Option<MediaStore>) -> Self {
+        Self::with_download_notify(endpoint, db, media, Arc::new(Notify::new()))
+    }
+
+    pub fn with_download_notify(
+        endpoint: iroh::Endpoint,
+        db: Option<Database>,
+        media: Option<MediaStore>,
+        download_notify: Arc<Notify>,
+    ) -> Self {
         Self {
-            state: JsonState::new(endpoint, db, media),
+            state: JsonState::with_download_notify(endpoint, db, media, download_notify),
         }
     }
 
@@ -160,6 +175,7 @@ pub(crate) mod test_support {
             db: None,
             media: None,
             endpoint: None,
+            download_notify: std::sync::Arc::new(tokio::sync::Notify::new()),
         }
     }
 }
