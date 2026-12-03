@@ -9,6 +9,9 @@ name: aiqiezi
 # The server requires PostgreSQL and refuses to start when migrations are
 # pending. Run `docker compose run --rm aiqiezi-server migrate` with the server
 # container stopped before recreating the server.
+#
+# Data directories are relative to this file's directory. Keep compose.yaml,
+# the media/keys/config directories, and the PostgreSQL data directory together.
 
 services:
   aiqiezi-server:
@@ -35,9 +38,9 @@ services:
       # AIQIEZI_DNS_SERVER: ""
       # AIQIEZI_BIND_ADDR: ""
     volumes:
-      - /mnt/data/aiqiezi/media:/data/media
-      - /mnt/data/aiqiezi/keys:/data/keys
-      - /mnt/data/aiqiezi/config:/data/config
+      - ./media:/data/media
+      - ./keys:/data/keys
+      - ./config:/data/config
     healthcheck:
       test: ["CMD", "/usr/local/bin/aiqiezi-server", "healthcheck"]
       interval: 30s
@@ -66,7 +69,7 @@ services:
       # Phase 2A uses one role for the app and migrations. Split the app and
       # migration roles when the schema and deployment tooling are mature.
     volumes:
-      - /mnt/data/aiqiezi/postgres:/var/lib/postgresql/data
+      - ./postgres:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U aiqiezi -d aiqiezi"]
       interval: 10s

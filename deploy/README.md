@@ -241,11 +241,16 @@ distribution format.
 Create the deployment directory and copy `compose.yaml`:
 
 ```bash
-mkdir -p /mnt/data/aiqiezi
-cd /mnt/data/aiqiezi
+DEPLOY_DIR=/mnt/data/aiqiezi-server
+mkdir -p "$DEPLOY_DIR"
+cd "$DEPLOY_DIR"
 cp /path/to/aiqiezi-server/compose.yaml .
 chmod 600 compose.yaml
 ```
+
+Keep `compose.yaml` and the data directories together. The Compose volumes are
+relative to this directory, so PostgreSQL data stays at
+`/mnt/data/aiqiezi-server/postgres` rather than in a separate location.
 
 Edit `compose.yaml` directly. Replace every placeholder value, especially:
 
@@ -343,7 +348,7 @@ By default it clears the client whitelist; every client must authenticate again
 with the new password. Add `--keep-clients` to keep existing clients enrolled.
 
 If the password is lost, stop the server, remove
-`/mnt/data/aiqiezi/keys/auth.json`, set a new
+`/mnt/data/aiqiezi-server/keys/auth.json`, set a new
 `AIQIEZI_BOOTSTRAP_PASSWORD` in `compose.yaml`, and start the server again.
 This clears the whitelist; every client must enroll again.
 
@@ -422,41 +427,51 @@ schema. An image rollback does not roll back database migrations.
 
 ## Data layout
 
-Application data is mounted individually:
+Application data is mounted relative to the deployment directory, which is the
+directory containing `compose.yaml`:
 
 ```text
-/mnt/data/aiqiezi/media    -> /data/media
-/mnt/data/aiqiezi/keys     -> /data/keys
-/mnt/data/aiqiezi/config   -> /data/config
-/mnt/data/aiqiezi/postgres -> /var/lib/postgresql/data
+./media    -> /data/media
+./keys     -> /data/keys
+./config   -> /data/config
+./postgres -> /var/lib/postgresql/data
 ```
+
+For the example deployment, `./postgres` resolves to
+`/mnt/data/aiqiezi-server/postgres`. Keep the data directories beside the
+Compose file regardless of the deployment path.
 
 The entrypoint creates and chowns only the application directories. PostgreSQL
 data is owned by the official `postgres` image. Do not chown or touch it from
 the server entrypoint. If PostgreSQL reports a data-directory permission error,
-a one-time host-side `chown 999:999 /mnt/data/aiqiezi/postgres` is acceptable.
+a one-time host-side `chown 999:999 /mnt/data/aiqiezi-server/postgres` is
+acceptable.
 
 ## Backup and restore
 
 Back up PostgreSQL and the keys together:
 
 ```bash
-mkdir -p /mnt/data/aiqiezi/backups
+DEPLOY_DIR=/mnt/data/aiqiezi-server
+mkdir -p "$DEPLOY_DIR/backups"
+
 docker compose exec -T postgres \
   pg_dump -U aiqiezi -d aiqiezi -Fc \
-  > "/mnt/data/aiqiezi/backups/aiqiezi-$(date -u +%Y%m%d%H%M%S).dump"
+  > "$DEPLOY_DIR/backups/aiqiezi-$(date -u +%Y%m%d%H%M%S).dump"
 
-tar -C /mnt/data/aiqiezi -czf \
-  "/mnt/data/aiqiezi/backups/keys-$(date -u +%Y%m%d%H%M%S).tar.gz" keys
+tar -C "$DEPLOY_DIR" -czf \
+  "$DEPLOY_DIR/backups/keys-$(date -u +%Y%m%d%H%M%S).tar.gz" keys
 ```
 
 Restore with the daemon stopped:
 
 ```bash
+DEPLOY_DIR=/mnt/data/aiqiezi-server
+
 docker compose stop aiqiezi-server
 docker compose exec -T postgres \
   pg_restore -U aiqiezi -d aiqiezi --clean --if-exists \
-  < /mnt/data/aiqiezi/backups/<dump-file>
+  < "$DEPLOY_DIR/backups/<dump-file>"
 docker compose start aiqiezi-server
 ```
 

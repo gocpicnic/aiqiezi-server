@@ -67,7 +67,7 @@ Container startup:  root entrypoint initializes and drops privileges
 Setup script:       not required; one self-contained compose.yaml
 Server network:     host network
 PostgreSQL network: private bridge; published on 127.0.0.1:5432
-Data directory:     /mnt/data/aiqiezi
+Data directory:     /mnt/data/aiqiezi-server (example deployment directory)
 Daemon model:       one process, two listeners
 Local control transport:    Unix domain socket /run/aiqiezi/local.sock
 Admin protocol:     JSON Lines, one request per connection
@@ -948,12 +948,15 @@ environment:
 - PostgreSQL uses its official image entrypoint for data-directory ownership;
 - do not set a fixed `user:` on the PostgreSQL service;
 - set `PGDATA=/var/lib/postgresql/data/pgdata`;
-- persistent data under `/mnt/data/aiqiezi`;
-- PostgreSQL data at `/mnt/data/aiqiezi/postgres`;
-- media at `/mnt/data/aiqiezi/media`;
-- keys at `/mnt/data/aiqiezi/keys`;
-- backups at `/mnt/data/aiqiezi/backups`;
-- deploy files at `/mnt/data/aiqiezi/deploy`.
+- persistent data beside `compose.yaml`, for example under
+  `/mnt/data/aiqiezi-server`;
+- PostgreSQL data at `./postgres` (example
+  `/mnt/data/aiqiezi-server/postgres`);
+- media at `./media`;
+- keys at `./keys`;
+- config at `./config`;
+- backups at `./backups`;
+- deploy files and `compose.yaml` together in the deployment directory.
 
 Do not check out the full source repository on the production server.
 
@@ -970,7 +973,7 @@ Optional host-side access requires a bind-mounted `/run/aiqiezi` directory with
 restrictive permissions. Do not expose the local control socket over TCP or iroh.
 
 If PostgreSQL reports a data-directory permission error, a one-time host-side
-`chown 999:999 /mnt/data/aiqiezi/postgres` is acceptable. This is troubleshooting,
+`chown 999:999 /mnt/data/aiqiezi-server/postgres` is acceptable. This is troubleshooting,
 not a required setup script.
 
 ### Step 7.3 — Migration and readiness commands

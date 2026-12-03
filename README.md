@@ -262,10 +262,12 @@ changing the database.
 
 ## Data layout
 
-Production data lives outside the repository:
+Production data lives outside the repository, beside the deployed
+`compose.yaml`:
 
 ```text
-/mnt/data/aiqiezi/
+/mnt/data/aiqiezi-server/   # example deployment directory
+├── compose.yaml
 ├── postgres/           # PostgreSQL data directory
 ├── media/
 ├── keys/
@@ -274,6 +276,11 @@ Production data lives outside the repository:
 ├── backups/
 └── logs/
 ```
+
+The Compose file uses relative paths (`./media`, `./keys`, `./config`,
+`./postgres`), so the data directories stay beside `compose.yaml` regardless
+of the deployment path. `/mnt/data/aiqiezi-server` is the example used by the
+manual deployment.
 
 PostgreSQL stores metadata only. Back up PostgreSQL and `keys/auth.json`
 together; media bytes remain in the content-addressed media tree.
