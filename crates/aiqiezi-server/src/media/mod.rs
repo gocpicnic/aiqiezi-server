@@ -1,0 +1,211 @@
+/*
+  crates/aiqiezi-server/src/media/mod.rs
+  Copyright 2026 aiqiezi. All rights reserved.
+  Use of this source code is governed by the AGPL-3.0
+  license that can be found in the LICENSE file.
+*/
+
+use std::path::Path;
+use std::time::Duration;
+
+use anyhow::{bail, Context};
+use iroh::{Endpoint, EndpointId};
+use iroh_blobs::api::blobs::BlobStatus;
+use iroh_blobs::api::downloader::Shuffled;
+use iroh_blobs::api::Store;
+use iroh_blobs::store::fs::options::Options;
+use iroh_blobs::store::fs::FsStore;
+use iroh_blobs::store::GcConfig;
+use iroh_blobs::{BlobsProtocol, Hash, HashAndFormat};
+
+/// The content-addressed iroh-blobs store used for media data.
+#[derive(Clone)]
+pub struct MediaStore {
+    _fs: FsStore,
+    store: Store,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaHealth {
+    Ok,
+    Unavailable,
+}
+
+impl MediaHealth {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Unavailable => "unavailable",
+        }
+    }
+}
+
+impl MediaStore {
+    pub async fn load(media_dir: &Path) -> anyhow::Result<Self> {
+        std::fs::create_dir_all(media_dir)
+            .with_context(|| format!("create media directory {}", media_dir.display()))?;
+        let fs = {
+            let mut options = Options::new(media_dir);
+            options.gc = Some(GcConfig {
+                interval: Duration::from_secs(3600),
+                add_protected: None,
+            });
+            FsStore::load_with_opts(media_dir.join("blobs.db"), options)
+                .await
+                .context("load media blob store")?
+        };
+        let store: Store = (*fs).clone();
+        Ok(Self { _fs: fs, store })
+    }
+
+    pub fn protocol(&self) -> BlobsProtocol {
+        BlobsProtocol::new(&self.store, None)
+    }
+
+    pub async fn check(&self) -> MediaHealth {
+        match self.store.blobs().status(Hash::EMPTY).await {
+            Ok(_) => MediaHealth::Ok,
+            Err(error) => {
+                tracing::warn!("media store health check failed: {error:#}");
+                MediaHealth::Unavailable
+            }
+        }
+    }
+
+    pub async fn complete_size(&self, hash: Hash) -> anyhow::Result<Option<u64>> {
+        match self
+            .store
+            .blobs()
+            .status(hash)
+            .await
+            .context("check blob status")?
+        {
+            BlobStatus::Complete { size } => Ok(Some(size)),
+            _ => Ok(None),
+        }
+    }
+
+    pub async fn verify_blob(&self, hash: Hash, expected_size: u64) -> anyhow::Result<()> {
+        match self.complete_size(hash).await? {
+            Some(size) if size == expected_size => Ok(()),
+            Some(size) => bail!("blob size mismatch: expected {expected_size}, got {size}"),
+            None => bail!("blob is not complete"),
+        }
+    }
+
+    pub async fn ensure_tag(&self, hash: Hash) -> anyhow::Result<()> {
+        self.store
+            .tags()
+            .set(format!("blob:{}", hash.to_hex()), HashAndFormat::raw(hash))
+            .await
+            .context("create persistent blob tag")?;
+        Ok(())
+    }
+
+    pub async fn download_from(
+        &self,
+        endpoint: &Endpoint,
+        hash: Hash,
+        provider: EndpointId,
+    ) -> anyhow::Result<()> {
+        let downloader = self.store.downloader(endpoint);
+        downloader
+            .download(hash, Shuffled::new(vec![provider]))
+            .await
+            .context("download blob from importing client")?;
+        Ok(())
+    }
+
+    pub async fn shutdown(&self) {
+        if let Err(error) = self.store.shutdown().await {
+            tracing::warn!("media store shutdown failed: {error:#}");
+        }
+    }
+
+    #[cfg(test)]
+    pub fn store(&self) -> &Store {
+        &self.store
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MediaStore;
+    use iroh::address_lookup::memory::MemoryLookup;
+    use iroh::endpoint::presets;
+    use iroh::protocol::Router;
+    use iroh::{Endpoint, RelayMode};
+    use iroh_blobs::api::Store;
+    use iroh_blobs::store::fs::FsStore;
+    use iroh_blobs::BlobsProtocol;
+    use std::net::SocketAddr;
+    use std::time::Duration;
+
+    async fn endpoint_with_lookup(lookup: Option<MemoryLookup>) -> Endpoint {
+        let mut builder = Endpoint::builder(presets::Minimal)
+            .relay_mode(RelayMode::Disabled)
+            .bind_addr("127.0.0.1:0".parse::<SocketAddr>().unwrap())
+            .unwrap();
+        if let Some(lookup) = lookup {
+            builder = builder.address_lookup(lookup);
+        }
+        builder.bind().await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn store_adds_and_tags_blobs() {
+        let dir = tempfile::tempdir().unwrap();
+        let media = MediaStore::load(dir.path()).await.unwrap();
+        let tag = media.store.blobs().add_slice(b"hello").await.unwrap();
+        assert!(tag.hash.to_hex().len() == 64);
+
+        media.ensure_tag(tag.hash).await.unwrap();
+        assert!(media
+            .store
+            .tags()
+            .get(format!("blob:{}", tag.hash.to_hex()))
+            .await
+            .unwrap()
+            .is_some());
+    }
+
+    #[tokio::test]
+    async fn downloader_pulls_from_a_provider() {
+        let client_dir = tempfile::tempdir().unwrap();
+        let server_dir = tempfile::tempdir().unwrap();
+        let client_fs = FsStore::load(client_dir.path()).await.unwrap();
+        let client_store: Store = (*client_fs).clone();
+        let client_tag = client_store
+            .blobs()
+            .add_slice(b"from client")
+            .await
+            .unwrap();
+
+        let lookup = MemoryLookup::new();
+        let client = endpoint_with_lookup(None).await;
+        let server = endpoint_with_lookup(Some(lookup.clone())).await;
+        lookup.add_endpoint_info(client.addr());
+        tokio::time::sleep(Duration::from_millis(250)).await;
+
+        let client_router = Router::builder(client.clone())
+            .accept(iroh_blobs::ALPN, BlobsProtocol::new(&client_store, None))
+            .spawn();
+
+        let server_media = MediaStore::load(server_dir.path()).await.unwrap();
+        tokio::time::timeout(
+            Duration::from_secs(30),
+            server_media.download_from(&server, client_tag.hash, client.id()),
+        )
+        .await
+        .expect("blob download timed out")
+        .unwrap();
+        assert_eq!(
+            server_media.complete_size(client_tag.hash).await.unwrap(),
+            Some(11)
+        );
+
+        client_router.shutdown().await.unwrap();
+        client.close().await;
+        server.close().await;
+    }
+}
