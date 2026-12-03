@@ -214,13 +214,20 @@ create index clients_enabled_idx on clients(enabled);
   `Downloader` against the EndpointId of the JSON connection.
 - One JSON `import` request handles one file or one folder. The client walks
   directories and sends folders in pre-order before their files.
-- The server preflights content hash, blob completeness, and VFS path before
-  transferring anything.
-- Skip only when the path exists and points to the same content hash.
-- Content exists but the path is missing: register the VFS node without
+- The server preflights `assets.storage_status` and the VFS path from
+  PostgreSQL. It does not query the blob store on a normal import check.
+- `assets.storage_status` is `complete` or `missing`; `downloaded_at` records
+  the successful download time.
+- Skip only when the path exists and points to the same content hash with
+  `storage_status = 'complete'`.
+- Content is complete but the path is missing: register the VFS node without
   transferring bytes.
-- Content is missing: download from the client, verify the BLAKE3 hash and
-  size, then insert metadata.
+- Content is missing, or the asset is marked `missing`: download from the
+  client, verify the BLAKE3 hash and size, mark the asset `complete`, then
+  insert metadata.
+- PostgreSQL is the preflight source of truth. If a blob is physically lost
+  while marked complete, an explicit reconciliation command must mark it
+  missing; do not silently trust the blob store or add automatic GC.
 - Same path with different content is a conflict. Do not silently replace or
   duplicate the active VFS path.
 - `assets.content_hash` is unique; `vfs_nodes` has one active node per

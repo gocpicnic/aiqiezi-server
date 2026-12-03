@@ -14,7 +14,9 @@ use serde_json::Value;
 use sqlx::types::chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::db::assets::{AssetRecord, FolderResolution, VfsNodeRecord};
+use crate::db::assets::{
+    AssetRecord, FolderResolution, VfsNodeRecord, STORAGE_STATUS_COMPLETE, STORAGE_STATUS_MISSING,
+};
 use crate::db::Database;
 use crate::json_handler::JsonState;
 use crate::media::MediaStore;
@@ -286,82 +288,81 @@ async fn import_file(
             return conflict_with_asset(request_id, path, &node, &asset);
         }
 
-        let existing_blob_size = match media.complete_size(hash).await {
-            Ok(size) => size,
-            Err(error) => return storage_error(request_id, error),
-        };
-        if let Some(actual) = existing_blob_size {
-            if actual != size {
-                return conflict(
+        if asset.storage_status == STORAGE_STATUS_MISSING {
+            if params.check_only {
+                return result(
                     request_id,
-                    path,
-                    format!("blob size mismatch: expected {size}, got {actual}"),
+                    ImportResult {
+                        action: ImportAction::Upload,
+                        executed: false,
+                        transferred: false,
+                        path,
+                        asset_id: Some(asset.id.to_string()),
+                        vfs_node_id: Some(node.id.to_string()),
+                        content_hash: Some(hash.to_hex()),
+                        size_bytes: Some(size),
+                        existing_content_hash: Some(hash.to_hex()),
+                        message: Some("asset is marked missing from media storage".to_string()),
+                    },
                 );
+            }
+
+            let Some(endpoint) = state.endpoint.as_ref() else {
+                return Response::error(
+                    request_id,
+                    error_codes::ENDPOINT_UNAVAILABLE,
+                    "server endpoint is not available",
+                );
+            };
+            if let Err(error) = media.download_from(endpoint, hash, remote_id).await {
+                return storage_error(request_id, error);
+            }
+            if let Err(error) = media.verify_blob(hash, size).await {
+                return storage_error(request_id, error);
+            }
+            if let Err(error) = media.ensure_tag(hash).await {
+                return storage_error(request_id, error);
+            }
+            if let Err(error) = db.mark_asset_complete(asset.id).await {
+                return internal(request_id, error);
             }
             return result(
                 request_id,
                 ImportResult {
-                    action: ImportAction::Skip,
-                    executed: false,
-                    transferred: false,
-                    path,
-                    asset_id: Some(asset.id.to_string()),
-                    vfs_node_id: Some(node.id.to_string()),
-                    content_hash: Some(hash.to_hex()),
-                    size_bytes: Some(size),
-                    existing_content_hash: Some(hash.to_hex()),
-                    message: None,
-                },
-            );
-        }
-
-        if params.check_only {
-            return result(
-                request_id,
-                ImportResult {
                     action: ImportAction::Upload,
-                    executed: false,
-                    transferred: false,
+                    executed: true,
+                    transferred: true,
                     path,
                     asset_id: Some(asset.id.to_string()),
                     vfs_node_id: Some(node.id.to_string()),
                     content_hash: Some(hash.to_hex()),
                     size_bytes: Some(size),
                     existing_content_hash: Some(hash.to_hex()),
-                    message: Some("blob is missing from media storage".to_string()),
+                    message: Some("asset was missing and has been downloaded".to_string()),
                 },
             );
         }
 
-        let Some(endpoint) = state.endpoint.as_ref() else {
-            return Response::error(
+        if asset.storage_status != STORAGE_STATUS_COMPLETE {
+            return internal_message(
                 request_id,
-                error_codes::ENDPOINT_UNAVAILABLE,
-                "server endpoint is not available",
+                format!("unexpected asset storage status: {}", asset.storage_status),
             );
-        };
-        if let Err(error) = media.download_from(endpoint, hash, remote_id).await {
-            return storage_error(request_id, error);
         }
-        if let Err(error) = media.verify_blob(hash, size).await {
-            return storage_error(request_id, error);
-        }
-        if let Err(error) = media.ensure_tag(hash).await {
-            return storage_error(request_id, error);
-        }
+
         return result(
             request_id,
             ImportResult {
-                action: ImportAction::Upload,
-                executed: true,
-                transferred: true,
+                action: ImportAction::Skip,
+                executed: false,
+                transferred: false,
                 path,
                 asset_id: Some(asset.id.to_string()),
                 vfs_node_id: Some(node.id.to_string()),
                 content_hash: Some(hash.to_hex()),
                 size_bytes: Some(size),
                 existing_content_hash: Some(hash.to_hex()),
-                message: Some("blob was missing and has been downloaded".to_string()),
+                message: None,
             },
         );
     }
@@ -370,18 +371,6 @@ async fn import_file(
         Ok(asset) => asset,
         Err(error) => return internal(request_id, error),
     };
-    let blob_size = match media.complete_size(hash).await {
-        Ok(size) => size,
-        Err(error) => return storage_error(request_id, error),
-    };
-    if let Some(actual) = blob_size {
-        if actual != size {
-            return invalid(
-                request_id,
-                format!("size_bytes does not match media storage: expected {size}, got {actual}"),
-            );
-        }
-    }
     if let Some(asset) = asset.as_ref() {
         if asset.size_bytes != size_i64 {
             return invalid(
@@ -394,7 +383,9 @@ async fn import_file(
         }
     }
 
-    let content_ready = blob_size.is_some();
+    let content_ready = asset
+        .as_ref()
+        .is_some_and(|asset| asset.storage_status == STORAGE_STATUS_COMPLETE);
     if params.check_only {
         return result(
             request_id,
@@ -706,6 +697,7 @@ fn storage_error(request_id: Option<String>, error: anyhow::Error) -> Response {
 #[cfg(test)]
 mod tests {
     use super::handle;
+    use crate::db::assets::STORAGE_STATUS_MISSING;
     use crate::db::Database;
     use crate::json_handler::JsonState;
     use crate::media::MediaStore;
@@ -773,8 +765,16 @@ mod tests {
         let (state, db, _dir) = state(pool).await;
         let media = state.media.as_ref().unwrap();
         let tag = media.store().blobs().add_slice(b"hello").await.unwrap();
-        let params = file_params(&tag.hash, 5, "/photo.txt", false);
         let remote = owner();
+        db.upsert_asset(
+            tag.hash.as_bytes(),
+            5,
+            Some("text/plain"),
+            remote.as_bytes(),
+        )
+        .await
+        .unwrap();
+        let params = file_params(&tag.hash, 5, "/photo.txt", false);
 
         let first = result(handle(&state, remote, Some("1".to_string()), &params).await);
         assert_eq!(first.action, ImportAction::Register);
@@ -800,7 +800,7 @@ mod tests {
         let params = file_params(&tag.hash, 5, "/photo.txt", true);
 
         let checked = result(handle(&state, owner(), Some("1".to_string()), &params).await);
-        assert_eq!(checked.action, ImportAction::Register);
+        assert_eq!(checked.action, ImportAction::Upload);
         assert!(!checked.executed);
         assert!(db
             .find_vfs_child(None, "photo.txt")
@@ -829,36 +829,37 @@ mod tests {
     #[sqlx::test(migrations = "../../migrations")]
     #[ignore = "requires PostgreSQL; run `make test-db`"]
     async fn conflicts_on_different_content_at_the_same_path(pool: PgPool) {
-        let (state, _db, _dir) = state(pool).await;
-        let media = state.media.as_ref().unwrap();
-        let first_tag = media.store().blobs().add_slice(b"first").await.unwrap();
-        let second_tag = media.store().blobs().add_slice(b"second").await.unwrap();
+        let (state, db, _dir) = state(pool).await;
         let remote = owner();
-
-        let first = result(
-            handle(
-                &state,
-                remote,
-                Some("1".to_string()),
-                &file_params(&first_tag.hash, 5, "/photo.txt", false),
+        let first_hash = Hash::new(b"first");
+        let second_hash = Hash::new(b"second");
+        let (asset, _) = db
+            .upsert_asset(
+                first_hash.as_bytes(),
+                5,
+                Some("text/plain"),
+                remote.as_bytes(),
             )
-            .await,
-        );
-        assert_eq!(first.action, ImportAction::Register);
+            .await
+            .unwrap();
+        db.insert_file(None, "photo.txt", asset.id, None, None)
+            .await
+            .unwrap()
+            .unwrap();
 
         let conflict = result(
             handle(
                 &state,
                 remote,
                 Some("2".to_string()),
-                &file_params(&second_tag.hash, 6, "/photo.txt", false),
+                &file_params(&second_hash, 6, "/photo.txt", true),
             )
             .await,
         );
         assert_eq!(conflict.action, ImportAction::Conflict);
         assert_eq!(
             conflict.existing_content_hash.as_deref(),
-            Some(first_tag.hash.to_hex().as_str())
+            Some(first_hash.to_hex().as_str())
         );
     }
 
@@ -923,18 +924,82 @@ mod tests {
     #[sqlx::test(migrations = "../../migrations")]
     #[ignore = "requires PostgreSQL; run `make test-db`"]
     async fn size_mismatch_is_invalid(pool: PgPool) {
-        let (state, _db, _dir) = state(pool).await;
-        let media = state.media.as_ref().unwrap();
-        let tag = media.store().blobs().add_slice(b"hello").await.unwrap();
+        let (state, db, _dir) = state(pool).await;
+        let remote = owner();
+        let hash = Hash::new(b"hello");
+        db.upsert_asset(hash.as_bytes(), 5, Some("text/plain"), remote.as_bytes())
+            .await
+            .unwrap();
+
         let response = handle(
             &state,
-            owner(),
+            remote,
             Some("1".to_string()),
-            &file_params(&tag.hash, 6, "/photo.txt", false),
+            &file_params(&hash, 6, "/photo.txt", false),
         )
         .await;
         assert!(!response.ok);
         assert_eq!(response.error.unwrap().code, error_codes::INVALID_REQUEST);
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore = "requires PostgreSQL; run `make test-db`"]
+    async fn complete_status_skips_without_media_access(pool: PgPool) {
+        let (state, db, _dir) = state(pool).await;
+        let remote = owner();
+        let hash = Hash::new(b"hello");
+        let (asset, _) = db
+            .upsert_asset(hash.as_bytes(), 5, Some("text/plain"), remote.as_bytes())
+            .await
+            .unwrap();
+        db.insert_file(None, "photo.txt", asset.id, None, None)
+            .await
+            .unwrap()
+            .unwrap();
+
+        state.media.as_ref().unwrap().shutdown().await;
+        let skipped = result(
+            handle(
+                &state,
+                remote,
+                Some("1".to_string()),
+                &file_params(&hash, 5, "/photo.txt", false),
+            )
+            .await,
+        );
+        assert_eq!(skipped.action, ImportAction::Skip);
+        assert!(!skipped.executed);
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore = "requires PostgreSQL; run `make test-db`"]
+    async fn missing_status_requests_upload(pool: PgPool) {
+        let (state, db, _dir) = state(pool).await;
+        let remote = owner();
+        let hash = Hash::new(b"hello");
+        let (asset, _) = db
+            .upsert_asset(hash.as_bytes(), 5, Some("text/plain"), remote.as_bytes())
+            .await
+            .unwrap();
+        db.insert_file(None, "photo.txt", asset.id, None, None)
+            .await
+            .unwrap()
+            .unwrap();
+        db.set_asset_storage_status(asset.id, STORAGE_STATUS_MISSING)
+            .await
+            .unwrap();
+
+        let checked = result(
+            handle(
+                &state,
+                remote,
+                Some("1".to_string()),
+                &file_params(&hash, 5, "/photo.txt", true),
+            )
+            .await,
+        );
+        assert_eq!(checked.action, ImportAction::Upload);
+        assert!(!checked.executed);
     }
 
     #[test]

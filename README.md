@@ -272,13 +272,20 @@ The server is the iroh-blobs consumer: it uses `Downloader` against the
 EndpointId of the JSON connection. It does not accept iroh-blobs push requests
 for imports.
 
-Before transferring anything, the server checks whether the content hash and
-VFS path already exist:
+Before transferring anything, the server checks PostgreSQL
+`assets.storage_status` and the VFS path. It does not query the blob store on
+a normal import check:
 
-- same path and same content: skip;
-- content exists but the path is missing: register the VFS node only;
-- content is missing: download, verify the BLAKE3 hash and size, then insert;
+- same path and same content, storage status `complete`: skip;
+- content complete but the path is missing: register the VFS node only;
+- content missing, or storage status `missing`: download, verify the BLAKE3
+  hash and size, mark the asset `complete`, then insert;
 - same path with different content: conflict.
+
+`assets.storage_status` is `complete` or `missing`, and `downloaded_at` records
+the successful download time. PostgreSQL is the preflight source of truth; a
+separate explicit reconciliation command will mark physically missing blobs as
+`missing`.
 
 Directories are walked by the client. Folders are sent before their files, and
 one JSON `import` request handles one entry. The first version is synchronous
@@ -368,7 +375,7 @@ the binary. Check it with:
 
 ```bash
 make version
-# aiqiezi-server 0.3.1 (build 20261203072027)
+# aiqiezi-server 0.3.2 (build 20261203080334)
 ```
 
 Run the daemon manually:
@@ -409,8 +416,8 @@ The build reads the manual semantic version from Cargo metadata and adds the
 UTC build timestamp, for example:
 
 ```text
-ghcr.io/gocpicnic/aiqiezi-server:v0.3.1
-ghcr.io/gocpicnic/aiqiezi-server:v0.3.1-20261203072027
+ghcr.io/gocpicnic/aiqiezi-server:v0.3.2
+ghcr.io/gocpicnic/aiqiezi-server:v0.3.2-20261203080334
 ```
 
 The build also tags the same image as:
@@ -516,6 +523,7 @@ foundation are implemented:
 - `clients` schema and repository groundwork
 - `assets` and `vfs_nodes` schema with hash deduplication and active-path
   uniqueness
+- `assets.storage_status`/`downloaded_at` and PostgreSQL-only import preflight
 - iroh-blobs media store, client-provider downloads, and the `import` JSON
   command
 - persistent `blob:<hash>` tags and media-store health checks

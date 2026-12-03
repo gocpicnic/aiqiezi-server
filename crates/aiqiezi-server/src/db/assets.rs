@@ -11,6 +11,9 @@ use uuid::Uuid;
 
 use super::Database;
 
+pub const STORAGE_STATUS_COMPLETE: &str = "complete";
+pub const STORAGE_STATUS_MISSING: &str = "missing";
+
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub struct AssetRecord {
     pub id: Uuid,
@@ -19,6 +22,8 @@ pub struct AssetRecord {
     pub mime_type: Option<String>,
     pub created_by: Vec<u8>,
     pub created_at: DateTime<Utc>,
+    pub storage_status: String,
+    pub downloaded_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
@@ -45,7 +50,8 @@ pub enum FolderResolution {
 impl Database {
     pub async fn find_asset_by_hash(&self, hash: &[u8]) -> anyhow::Result<Option<AssetRecord>> {
         sqlx::query_as::<_, AssetRecord>(
-            "select id, content_hash, size_bytes, mime_type, created_by, created_at
+            "select id, content_hash, size_bytes, mime_type, created_by, created_at,
+                    storage_status, downloaded_at
              from assets
              where content_hash = $1",
         )
@@ -57,7 +63,8 @@ impl Database {
 
     pub async fn find_asset_by_id(&self, id: Uuid) -> anyhow::Result<Option<AssetRecord>> {
         sqlx::query_as::<_, AssetRecord>(
-            "select id, content_hash, size_bytes, mime_type, created_by, created_at
+            "select id, content_hash, size_bytes, mime_type, created_by, created_at,
+                    storage_status, downloaded_at
              from assets
              where id = $1",
         )
@@ -107,7 +114,8 @@ impl Database {
 
     /// Insert an asset, or return the existing asset with the same content hash.
     ///
-    /// The returned boolean is `true` when a new asset row was inserted.
+    /// New assets and existing `missing` assets are marked `complete`. The
+    /// returned boolean is `true` when a new asset row was inserted.
     pub async fn upsert_asset(
         &self,
         content_hash: &[u8],
@@ -116,10 +124,14 @@ impl Database {
         created_by: &[u8],
     ) -> anyhow::Result<(AssetRecord, bool)> {
         let inserted = sqlx::query_as::<_, AssetRecord>(
-            "insert into assets (id, content_hash, size_bytes, mime_type, created_by)
-             values ($1, $2, $3, $4, $5)
+            "insert into assets (
+                id, content_hash, size_bytes, mime_type, created_by,
+                storage_status, downloaded_at
+             )
+             values ($1, $2, $3, $4, $5, 'complete', now())
              on conflict (content_hash) do nothing
-             returning id, content_hash, size_bytes, mime_type, created_by, created_at",
+             returning id, content_hash, size_bytes, mime_type, created_by, created_at,
+                       storage_status, downloaded_at",
         )
         .bind(Uuid::new_v4())
         .bind(content_hash)
@@ -145,7 +157,50 @@ impl Database {
                 size_bytes
             );
         }
-        Ok((existing, false))
+
+        if existing.storage_status == STORAGE_STATUS_COMPLETE {
+            Ok((existing, false))
+        } else {
+            let asset = self.mark_asset_complete(existing.id).await?;
+            Ok((asset, false))
+        }
+    }
+
+    /// Mark an existing asset as present in the media store.
+    pub async fn mark_asset_complete(&self, id: Uuid) -> anyhow::Result<AssetRecord> {
+        sqlx::query_as::<_, AssetRecord>(
+            "update assets
+             set storage_status = 'complete', downloaded_at = now()
+             where id = $1
+             returning id, content_hash, size_bytes, mime_type, created_by, created_at,
+                       storage_status, downloaded_at",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .context("mark asset complete")?
+        .context("asset disappeared while marking complete")
+    }
+
+    #[cfg(test)]
+    pub async fn set_asset_storage_status(
+        &self,
+        id: Uuid,
+        status: &str,
+    ) -> anyhow::Result<AssetRecord> {
+        sqlx::query_as::<_, AssetRecord>(
+            "update assets
+             set storage_status = $2
+             where id = $1
+             returning id, content_hash, size_bytes, mime_type, created_by, created_at,
+                       storage_status, downloaded_at",
+        )
+        .bind(id)
+        .bind(status)
+        .fetch_optional(&self.pool)
+        .await
+        .context("set asset storage status")?
+        .context("asset disappeared while setting storage status")
     }
 
     /// Insert a folder node. Returns `None` when the active path already exists.
@@ -211,7 +266,7 @@ impl Database {
 
 #[cfg(test)]
 mod tests {
-    use super::{Database, FolderResolution};
+    use super::{Database, FolderResolution, STORAGE_STATUS_COMPLETE, STORAGE_STATUS_MISSING};
     use sqlx::PgPool;
     use uuid::Uuid;
 
@@ -241,6 +296,8 @@ mod tests {
             .await
             .unwrap();
         assert!(created);
+        assert_eq!(asset.storage_status, STORAGE_STATUS_COMPLETE);
+        assert!(asset.downloaded_at.is_some());
 
         let file = db
             .insert_file(Some(folder.id), "photo.jpg", asset.id, None, None)
@@ -329,5 +386,26 @@ mod tests {
         let found = db.find_asset_by_id(asset.id).await.unwrap().unwrap();
         assert_eq!(found, asset);
         assert!(db.find_asset_by_id(Uuid::new_v4()).await.unwrap().is_none());
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore = "requires PostgreSQL; run `make test-db`"]
+    async fn missing_assets_are_marked_complete_on_upsert(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let owner = [1_u8; 32];
+        let (asset, _) = db.upsert_asset(&hash(12), 10, None, &owner).await.unwrap();
+        assert_eq!(asset.storage_status, STORAGE_STATUS_COMPLETE);
+
+        let missing = db
+            .set_asset_storage_status(asset.id, STORAGE_STATUS_MISSING)
+            .await
+            .unwrap();
+        assert_eq!(missing.storage_status, STORAGE_STATUS_MISSING);
+
+        let (complete, created) = db.upsert_asset(&hash(12), 10, None, &owner).await.unwrap();
+        assert!(!created);
+        assert_eq!(complete.id, asset.id);
+        assert_eq!(complete.storage_status, STORAGE_STATUS_COMPLETE);
+        assert!(complete.downloaded_at.is_some());
     }
 }

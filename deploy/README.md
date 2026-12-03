@@ -36,8 +36,8 @@ make docker-push
 build tags the semantic version, a dated image, and `latest`:
 
 ```text
-ghcr.io/gocpicnic/aiqiezi-server:v0.3.1
-ghcr.io/gocpicnic/aiqiezi-server:v0.3.1-20261203072027
+ghcr.io/gocpicnic/aiqiezi-server:v0.3.2
+ghcr.io/gocpicnic/aiqiezi-server:v0.3.2-20261203080334
 ghcr.io/gocpicnic/aiqiezi-server:latest
 ```
 
@@ -81,12 +81,12 @@ This creates semantic, dated, and `latest` tags. Export all three:
 
 ```bash
 IMAGE=ghcr.io/gocpicnic/aiqiezi-server
-TAG=v0.3.1-20261203072027
+TAG=v0.3.2-20261203080334
 ARCHIVE=imagefiles/aiqiezi-server-${TAG}.tar
 
 mkdir -p imagefiles
 docker save -o "$ARCHIVE" \
-  "${IMAGE}:v0.3.1" \
+  "${IMAGE}:v0.3.2" \
   "${IMAGE}:${TAG}" \
   "${IMAGE}:latest"
 
@@ -446,6 +446,11 @@ Compose file regardless of the deployment path.
 it manually. The server does not run automatic garbage collection; imports
 create `blob:<hash>` tags as registration/audit metadata, and cleanup is an
 explicit maintenance action.
+
+`assets.storage_status` records whether a registered blob is `complete` or
+`missing`, and `downloaded_at` records the successful download time. Import
+preflight reads this state from PostgreSQL. A future explicit reconciliation
+command will mark physically missing blobs as `missing`.
 
 The entrypoint creates and chowns only the application directories. PostgreSQL
 data is owned by the official `postgres` image. Do not chown or touch it from

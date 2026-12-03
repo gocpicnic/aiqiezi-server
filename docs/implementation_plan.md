@@ -681,6 +681,8 @@ Implemented:
 - preflight actions `skip`, `register`, `upload`, `conflict`, and
   `parent_missing`;
 - content-hash deduplication in `assets`;
+- `assets.storage_status` (`complete`/`missing`) and `downloaded_at`;
+- PostgreSQL-only import preflight (no blob-store query on normal checks);
 - active-path uniqueness in `vfs_nodes`;
 - persistent `blob:<hash>` tags and media-store health checks;
 - server tests for skip, register, upload decisions, conflicts, paths, and the
