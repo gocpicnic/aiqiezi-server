@@ -7,6 +7,7 @@
 
 pub mod healthcheck;
 pub mod media_list;
+mod media_render;
 pub mod media_status;
 pub mod migrate;
 pub mod migrate_status;
@@ -40,10 +41,12 @@ pub async fn run(command: Command, config: &Config) -> Result<(), AppError> {
         Command::MigrateStatus => migrate_status::run(config).await,
         Command::Status => status::run(config).await,
         Command::Healthcheck => healthcheck::run(config).await,
-        Command::MediaStatus { deep } => media_status::run(config, deep).await,
-        Command::MediaList { limit, prefix } => {
-            media_list::run(config, limit, prefix.as_deref()).await
-        }
+        Command::MediaStatus { deep, human } => media_status::run(config, deep, human).await,
+        Command::MediaList {
+            limit,
+            prefix,
+            human,
+        } => media_list::run(config, limit, prefix.as_deref(), human).await,
         Command::VfsLs {
             path,
             limit,

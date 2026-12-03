@@ -8,12 +8,21 @@
 use serde_json::json;
 
 use crate::config::Config;
+use crate::diagnostics::MediaStatusReport;
 use crate::error::AppError;
 use crate::local_control::client;
 
-pub async fn run(config: &Config, deep: bool) -> Result<(), AppError> {
+use super::media_render;
+
+pub async fn run(config: &Config, deep: bool, human: bool) -> Result<(), AppError> {
     let response = client::request_with_params(config, "media-status", json!({"deep": deep}))
         .await
         .map_err(AppError::Runtime)?;
-    super::print_local_response(response)
+    if !human || !response.ok {
+        return super::print_local_response(response);
+    }
+
+    let report: MediaStatusReport = super::response_data(&response)?;
+    print!("{}", media_render::format_media_status(&report));
+    Ok(())
 }

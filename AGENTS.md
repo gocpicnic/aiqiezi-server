@@ -513,6 +513,8 @@ For Markdown use an HTML comment with the same content.
 - Test `server-check` and `media-status` fast/deep summaries, including missing
   blobs, size mismatches, tags without assets, and stored blobs without tags.
 - Test `media-list` limits and prefix filtering.
+- Test human `media-status` and `media-list` rendering, including fast versus
+  deep output, empty listings, truncation, and null asset status.
 - Test VFS root/nested listing, file/folder stat, cursor pagination, tree depth,
   dirs-only, counts, missing paths, and non-folder path components.
 - Test human VFS rendering for Linux-tree and ASCII output.

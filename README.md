@@ -192,7 +192,9 @@ docker compose exec aiqiezi-server aiqiezi-server status
 docker compose exec aiqiezi-server aiqiezi-server healthcheck
 docker compose exec aiqiezi-server aiqiezi-server media-status
 docker compose exec aiqiezi-server aiqiezi-server media-status --deep
+docker compose exec aiqiezi-server aiqiezi-server media-status --deep --human
 docker compose exec aiqiezi-server aiqiezi-server media-list --limit 20
+docker compose exec aiqiezi-server aiqiezi-server media-list --human
 docker compose exec aiqiezi-server aiqiezi-server vfs-ls / --human
 docker compose exec aiqiezi-server aiqiezi-server vfs-tree / --human --depth 3
 docker compose exec aiqiezi-server aiqiezi-server vfs-stat /2024/photo.jpg --human
@@ -233,6 +235,11 @@ formats, blob status, and matching database asset status. It defaults to the
 `blob:` prefix and a limit of 50; use `--prefix ""` to include internal tags and
 `--limit` up to 1000. Detailed hash lists and the media path are not exposed
 through the authenticated JSON protocol.
+
+JSON is the default for both commands. Add `--human` for an operator-oriented
+summary or table. `media-status --human` prints health, asset counts, queue
+state, store statistics, and consistency counters. `media-list --human` prints
+a compact tag table with size, blob status, and database asset status.
 
 The authenticated JSON command `server-check` returns the same aggregate
 diagnostics without hash lists or filesystem paths. It accepts
@@ -453,7 +460,7 @@ the binary. Check it with:
 
 ```bash
 make version
-# aiqiezi-server 0.6.0 (build 20261203101644)
+# aiqiezi-server 0.7.0 (build 20261203103203)
 ```
 
 Run the daemon manually:
@@ -494,8 +501,8 @@ The build reads the manual semantic version from Cargo metadata and adds the
 UTC build timestamp, for example:
 
 ```text
-ghcr.io/gocpicnic/aiqiezi-server:v0.6.0
-ghcr.io/gocpicnic/aiqiezi-server:v0.6.0-20261203101644
+ghcr.io/gocpicnic/aiqiezi-server:v0.7.0
+ghcr.io/gocpicnic/aiqiezi-server:v0.7.0-20261203103203
 ```
 
 The build also tags the same image as:

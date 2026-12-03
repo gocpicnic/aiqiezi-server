@@ -718,6 +718,7 @@ Implemented:
   consistency summaries;
 - optional deep scan of tagged/stored blobs and completed-asset cross-checks;
 - local-only `media-status` and `media-list` operator commands;
+- JSON default output plus `--human` status summaries and tag tables;
 - fast summaries avoid per-blob status checks; deep scans are explicit.
 
 Deferred:

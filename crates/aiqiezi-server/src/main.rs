@@ -71,6 +71,9 @@ pub(crate) enum Command {
         /// Probe every tagged/stored blob and cross-check completed assets
         #[arg(long)]
         deep: bool,
+        /// Print a human-readable summary
+        #[arg(long)]
+        human: bool,
     },
     /// List media tags and blob status
     MediaList {
@@ -80,6 +83,9 @@ pub(crate) enum Command {
         /// Only list tags with this prefix
         #[arg(long)]
         prefix: Option<String>,
+        /// Print a human-readable listing
+        #[arg(long)]
+        human: bool,
     },
     /// List one VFS folder
     VfsLs {

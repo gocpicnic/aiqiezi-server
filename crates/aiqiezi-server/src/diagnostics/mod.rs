@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use iroh_blobs::api::blobs::BlobStatus;
 use iroh_blobs::api::tags::TagInfo;
 use iroh_blobs::Hash;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::db::assets::{AssetBlobInfo, AssetStatusCounts, AssetStatusInfo, DownloadQueueSummary};
 use crate::db::Database;
@@ -26,7 +26,53 @@ pub struct Diagnostics {
     pub consistency: Option<ConsistencySummary>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MediaStatusReport {
+    pub name: String,
+    pub version: String,
+    pub build_date: String,
+    pub uptime_secs: u64,
+    pub media_dir: String,
+    pub deep: bool,
+    pub media: HealthStatus,
+    pub database: DatabaseStatusView,
+    pub assets: Option<AssetStatusCounts>,
+    pub queue: Option<QueueSummary>,
+    pub store: StoreSummary,
+    pub consistency: Option<ConsistencySummary>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MediaListReport {
+    pub media_dir: String,
+    pub prefix: Option<String>,
+    pub limit: usize,
+    pub total_matched: usize,
+    pub returned: usize,
+    pub truncated: bool,
+    pub tags: Vec<MediaTagEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HealthStatus {
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DatabaseStatusView {
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub migrations: Option<MigrationsView>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MigrationsView {
+    pub status: String,
+    pub applied: usize,
+    pub pending: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QueueSummary {
     pub pending: i64,
     pub failed: i64,
@@ -36,7 +82,7 @@ pub struct QueueSummary {
     pub last_error: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StoreSummary {
     pub tags: usize,
     pub blob_tags: usize,
@@ -50,7 +96,7 @@ pub struct StoreSummary {
     pub total_bytes: Option<u64>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConsistencySummary {
     pub database_checked: bool,
     pub complete_assets: usize,
@@ -71,13 +117,13 @@ pub struct MediaTagList {
     pub tags: Vec<MediaTagEntry>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MediaTagEntry {
     pub name: String,
     pub hash: String,
     pub format: String,
     pub size_bytes: Option<u64>,
-    pub blob_status: &'static str,
+    pub blob_status: String,
     pub asset_status: Option<String>,
 }
 
@@ -228,7 +274,7 @@ pub async fn list_tags(
             hash: tag.hash.to_hex(),
             format: tag.format.to_string(),
             size_bytes,
-            blob_status,
+            blob_status: blob_status.to_string(),
             asset_status: asset_statuses
                 .as_ref()
                 .and_then(|statuses| statuses.get(&hash_key(tag.hash)).cloned()),

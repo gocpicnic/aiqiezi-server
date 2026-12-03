@@ -7,9 +7,11 @@
 
 use aiqiezi_proto::{error_codes, Response};
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::Value;
 
-use crate::diagnostics;
+use crate::diagnostics::{
+    self, DatabaseStatusView, HealthStatus, MediaStatusReport, MigrationsView,
+};
 use crate::local_control::LocalState;
 use crate::version;
 
@@ -57,39 +59,38 @@ pub(super) async fn handle(
     let database = match state.db.as_ref() {
         Some(db) => {
             let status = db.check().await;
-            let migrations = status
-                .migrations
-                .as_ref()
-                .map(|migrations| {
-                    json!({
-                        "status": migrations.as_str(),
-                        "applied": migrations.applied,
-                        "pending": migrations.pending,
-                    })
-                })
-                .unwrap_or_else(|| json!({"status": "unavailable"}));
-            json!({"status": status.health.as_str(), "migrations": migrations})
+            DatabaseStatusView {
+                status: status.health.as_str().to_string(),
+                migrations: status.migrations.as_ref().map(|migrations| MigrationsView {
+                    status: migrations.as_str().to_string(),
+                    applied: migrations.applied,
+                    pending: migrations.pending,
+                }),
+            }
         }
-        None => json!({"status": "not_configured"}),
+        None => DatabaseStatusView {
+            status: "not_configured".to_string(),
+            migrations: None,
+        },
+    };
+    let report = MediaStatusReport {
+        name: "aiqiezi-server".to_string(),
+        version: version::VERSION.to_string(),
+        build_date: version::BUILD_DATE.to_string(),
+        uptime_secs: state.started.elapsed().as_secs(),
+        media_dir: media.dir().display().to_string(),
+        deep: params.deep,
+        media: HealthStatus {
+            status: media_health.as_str().to_string(),
+        },
+        database,
+        assets: report.assets,
+        queue: report.queue,
+        store: report.store,
+        consistency: report.consistency,
     };
 
-    Response::success(
-        request_id,
-        json!({
-            "name": "aiqiezi-server",
-            "version": version::VERSION,
-            "build_date": version::BUILD_DATE,
-            "uptime_secs": state.started.elapsed().as_secs(),
-            "media_dir": media.dir().display().to_string(),
-            "deep": params.deep,
-            "media": {"status": media_health.as_str()},
-            "database": database,
-            "assets": report.assets,
-            "queue": report.queue,
-            "store": report.store,
-            "consistency": report.consistency,
-        }),
-    )
+    super::success_json(request_id, report)
 }
 
 #[cfg(test)]

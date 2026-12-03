@@ -6,7 +6,7 @@
 */
 
 use anyhow::{bail, Context};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sqlx::types::chrono::{DateTime, Utc};
 use uuid::Uuid;
 
@@ -21,7 +21,7 @@ pub const STORAGE_STATUS_FAILED: &str = "failed";
 #[allow(dead_code)]
 pub const STORAGE_STATUS_MISSING: &str = "missing";
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, sqlx::FromRow)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, sqlx::FromRow)]
 pub struct AssetStatusCounts {
     pub total: i64,
     pub pending: i64,

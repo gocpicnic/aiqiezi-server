@@ -6,9 +6,9 @@
 */
 
 use aiqiezi_proto::{error_codes, Response};
-use serde_json::{json, Value};
+use serde_json::Value;
 
-use crate::diagnostics;
+use crate::diagnostics::{self, MediaListReport};
 use crate::local_control::LocalState;
 
 const DEFAULT_LIMIT: usize = 50;
@@ -47,17 +47,17 @@ pub(super) async fn handle(
         }
     };
 
-    Response::success(
+    super::success_json(
         request_id,
-        json!({
-            "media_dir": media.dir().display().to_string(),
-            "prefix": prefix,
-            "limit": limit.clamp(1, 1000),
-            "total_matched": list.total_matched,
-            "returned": list.returned,
-            "truncated": list.truncated,
-            "tags": list.tags,
-        }),
+        MediaListReport {
+            media_dir: media.dir().display().to_string(),
+            prefix: prefix.map(str::to_string),
+            limit: limit.clamp(1, 1000),
+            total_matched: list.total_matched,
+            returned: list.returned,
+            truncated: list.truncated,
+            tags: list.tags,
+        },
     )
 }
 

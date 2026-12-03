@@ -8,10 +8,18 @@
 use serde_json::json;
 
 use crate::config::Config;
+use crate::diagnostics::MediaListReport;
 use crate::error::AppError;
 use crate::local_control::client;
 
-pub async fn run(config: &Config, limit: usize, prefix: Option<&str>) -> Result<(), AppError> {
+use super::media_render;
+
+pub async fn run(
+    config: &Config,
+    limit: usize,
+    prefix: Option<&str>,
+    human: bool,
+) -> Result<(), AppError> {
     let response = client::request_with_params(
         config,
         "media-list",
@@ -19,5 +27,11 @@ pub async fn run(config: &Config, limit: usize, prefix: Option<&str>) -> Result<
     )
     .await
     .map_err(AppError::Runtime)?;
-    super::print_local_response(response)
+    if !human || !response.ok {
+        return super::print_local_response(response);
+    }
+
+    let report: MediaListReport = super::response_data(&response)?;
+    print!("{}", media_render::format_media_list(&report));
+    Ok(())
 }
