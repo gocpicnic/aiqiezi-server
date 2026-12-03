@@ -367,7 +367,9 @@ The Compose file uses `latest` for simple NAS upgrades. Keep the semantic and
 dated tags for rollback.
 
 Use `make docker-save` when the remote server cannot pull from GHCR. The saved
-archive contains the semantic, dated, and `latest` tags.
+archive contains the semantic, dated, and `latest` tags. See
+[deploy/README.md](deploy/README.md#offline-upgrade-runbook) for the full
+export, copy, load, recreate, verify, and rollback procedure.
 
 Pushing a `v*` tag runs the GitHub Actions release workflow. It builds the
 offline image archive and publishes these GHCR tags:

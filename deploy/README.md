@@ -31,15 +31,16 @@ make docker-push
 ```
 
 `APP_VERSION` is read from the `aiqiezi-server` Cargo package version. Every
-build tags both a dated image and `latest`:
+build tags the semantic version, a dated image, and `latest`:
 
 ```text
-ghcr.io/gocpicnic/aiqiezi-server:v0.1.0-20261104123045
+ghcr.io/gocpicnic/aiqiezi-server:v0.1.2
+ghcr.io/gocpicnic/aiqiezi-server:v0.1.2-20261203024124
 ghcr.io/gocpicnic/aiqiezi-server:latest
 ```
 
 The Compose file uses `latest` for simple NAS upgrades. Keep the semantic and
-dated tags for rollback. `make docker-push` publishes both tags. To refresh only `latest`:
+dated tags for rollback. `make docker-push` publishes all three tags. To refresh only `latest`:
 
 ```bash
 make docker-push-latest
@@ -50,16 +51,125 @@ If the server cannot pull from GHCR, save and copy the image instead:
 ```bash
 make docker-save
 # copy the exact generated tag from the output
-scp imagefiles/aiqiezi-server-v0.1.0-20261104123045.tar user@server:/tmp/
+sha256sum imagefiles/aiqiezi-server-<version>-<build-date>.tar
+scp imagefiles/aiqiezi-server-<version>-<build-date>.tar user@server:/home/user/aiqiezi-images/
 ```
 
 On the remote server:
 
 ```bash
-docker load -i /tmp/aiqiezi-server-v0.1.0-20261104123045.tar
+sha256sum /home/user/aiqiezi-images/aiqiezi-server-<version>-<build-date>.tar
+docker load -i /home/user/aiqiezi-images/aiqiezi-server-<version>-<build-date>.tar
 ```
 
 The saved archive contains the semantic tag, the dated tag, and `latest`.
+
+## Offline upgrade runbook
+
+Use this when the server cannot reach GHCR reliably.
+
+### 1. Build and export on the development machine
+
+```bash
+cd aiqiezi-server
+make docker-image
+```
+
+This creates semantic, dated, and `latest` tags. Export all three:
+
+```bash
+IMAGE=ghcr.io/gocpicnic/aiqiezi-server
+TAG=v0.1.2-20261203024124
+ARCHIVE=imagefiles/aiqiezi-server-${TAG}.tar
+
+mkdir -p imagefiles
+docker save -o "$ARCHIVE" \
+  "${IMAGE}:v0.1.2" \
+  "${IMAGE}:${TAG}" \
+  "${IMAGE}:latest"
+
+sha256sum "$ARCHIVE"
+```
+
+### 2. Copy to the server
+
+```bash
+scp "$ARCHIVE" \
+  user@server:/home/user/aiqiezi-images/
+```
+
+Verify the checksum on both sides before loading.
+
+### 3. Load and recreate
+
+On the server:
+
+```bash
+docker load -i /home/user/aiqiezi-images/aiqiezi-server-<tag>.tar
+```
+
+Use the existing Compose project, compose file, and container name:
+
+```bash
+COMPOSE_PROJECT=aiqiezi-server-manual
+COMPOSE_FILE=/mnt/data/aiqiezi-server/compose.yaml
+COMPOSE_DIR=/mnt/data/aiqiezi-server
+CONTAINER=aiqiezi-server-manual
+
+docker compose \
+  -p "$COMPOSE_PROJECT" \
+  -f "$COMPOSE_FILE" \
+  --project-directory "$COMPOSE_DIR" \
+  up -d --force-recreate --pull never
+```
+
+`--pull never` is intentional: the image was copied locally, so Compose must
+not try a slow or unavailable registry.
+
+Do not use `docker compose down -v`; the data directories are bind-mounted and
+must be preserved.
+
+### 4. Verify
+
+Wait for health, then check:
+
+```bash
+docker inspect "$CONTAINER" \
+  --format 'image={{.Image}} status={{.State.Status}} health={{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}'
+
+docker exec "$CONTAINER" aiqiezi-server --version
+
+docker exec "$CONTAINER" aiqiezi-server status | jq \
+  '{ok, version:.data.version, build_date:.data.build_date, enabled_clients:.data.enabled_clients}'
+
+docker exec "$CONTAINER" aiqiezi-server healthcheck | jq \
+  '{ok, checks:.data.checks}'
+
+docker exec "$CONTAINER" ls -la /run/aiqiezi
+```
+
+Expected:
+
+- container status `running` and health `healthy`;
+- `version` is the semantic version;
+- `build_date` is the exact build timestamp;
+- `enabled_clients` is unchanged;
+- `local_socket` is `ok`;
+- `/run/aiqiezi/local.sock` exists;
+- `admin.sock` is absent.
+
+### 5. Rollback
+
+Keep the previous semantic and dated tags. To roll back, load the previous
+archive if necessary, point the Compose image at the previous tag, and recreate
+the container with the same bind mounts.
+
+```bash
+docker load -i /home/user/aiqiezi-images/aiqiezi-server-<previous-tag>.tar
+docker compose -p "$COMPOSE_PROJECT" -f "$COMPOSE_FILE" \
+  --project-directory "$COMPOSE_DIR" \
+  up -d --force-recreate --pull never
+```
 
 ## Release image archive
 

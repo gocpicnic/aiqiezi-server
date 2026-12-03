@@ -212,6 +212,11 @@ create table clients (
   tag, and `latest`.
 - Compose uses `latest` for simple NAS upgrades; keep the semantic and dated
   tags for rollback.
+- Offline upgrades must follow the verified runbook in
+  [deploy/README.md](deploy/README.md#offline-upgrade-runbook): export semantic,
+  dated, and `latest` tags; verify checksums; load locally; recreate with
+  `--pull never`; then verify version, `build_date`, health, `local_socket`,
+  and enrolled clients.
 - The Compose deployment is one self-contained `compose.yaml` with inline
   environment values. Do not add an `env_file` or require a `.env`.
 - The deployed `compose.yaml` contains secrets and must be mode `0600`; never
