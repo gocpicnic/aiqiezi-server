@@ -35,7 +35,7 @@ Mandatory constraints:
 - after the change, clients are authorized by an iroh EndpointId whitelist;
 - there is no session-token flow;
 - there is one daemon process with a public iroh listener and a local Unix
-  admin socket;
+  local control socket;
 - admin commands are local-only and never exposed through iroh or TCP;
 - the backend is the single source of truth;
 - the GUI is deferred until the CLI/server are functional.
@@ -64,6 +64,56 @@ aiqiezi-server/
 
 `aiqiezi-proto` owns request/response types and protocol constants. The server
 depends on it. CLI and GUI consume it through the shared client library.
+
+### Command organization
+
+Keep one command per file in both layers:
+
+```text
+crates/aiqiezi-server/src/
+├── cli_commands/                  # local CLI commands
+│   ├── mod.rs                 # declarations and dispatch only
+│   ├── start.rs
+│   ├── whoami.rs
+│   ├── set_password.rs
+│   ├── status.rs
+│   ├── healthcheck.rs
+│   └── shutdown.rs
+├── json_handler/
+│   ├── mod.rs                 # iroh JSON framing and handler only
+│   └── commands/                  # iroh JSON command handlers
+│       ├── mod.rs             # declarations and dispatch only
+│       ├── ping.rs
+│       ├── server_info.rs
+│       └── status.rs
+├── auth_handler/
+│   ├── mod.rs                 # auth ALPN framing and handler only
+│   └── commands/                  # auth command handlers
+│       ├── mod.rs             # declarations and dispatch only
+│       ├── login.rs
+│       └── change_password.rs
+└── local_control/
+    ├── mod.rs                 # local control socket, state, framing only
+    ├── client.rs              # local control socket client
+    └── commands/                  # daemon-side local control handlers
+        ├── mod.rs             # declarations and dispatch only
+        ├── status.rs
+        ├── healthcheck.rs
+        ├── shutdown.rs
+        ├── set_password.rs
+        └── reload_whitelist.rs
+```
+
+- Each command file owns one public `run` or `handle` entry point.
+- `mod.rs` files do not contain command logic.
+- Tests live beside the command they exercise.
+- Socket-level tests stay in `local_control/mod.rs`.
+- Offline commands such as `migrate` belong in `commands/` and acquire the
+  instance lock; they do not use the local control socket.
+- Online admin commands use `local.sock`.
+- Client-facing commands go through the iroh JSON handler.
+- Enrollment and password commands go through the iroh auth handler.
+- Do not expose admin commands over iroh.
 
 ## Stack
 
@@ -178,21 +228,21 @@ create table clients (
 - Never chown or touch PostgreSQL data from the server entrypoint.
 - Do not require a setup-host script for normal Compose startup.
 
-## Daemon process and admin control
+## Daemon process and local control
 
 - Run one daemon process with two listeners:
   - public iroh endpoint for clients;
-  - local Unix admin socket for server commands.
-- Admin socket path: `/run/aiqiezi/admin.sock`.
+  - local Unix control socket for server commands.
+- Local control socket path: `/run/aiqiezi/local.sock`.
 - Instance lock path: `/run/aiqiezi/server.lock`.
 - Runtime directory defaults to `/run/aiqiezi` and is configurable with
   `AIQIEZI_RUNTIME_DIR`; the development Makefile uses `./data/run`.
-- Admin socket permissions must be restrictive; never expose it over TCP or
+- Local control socket permissions must be restrictive; never expose it over TCP or
   iroh.
-- Admin requests use JSON Lines, one request per connection.
+- Local control requests use JSON Lines, one request per connection.
 - The daemon owns database writes and updates the whitelist cache immediately.
-- `set-password` is a daemon-owned admin write. The online path uses the admin
-  socket; the `--offline` recovery path holds the instance lock.
+- `set-password` is a daemon-owned admin write. The online path uses the local
+  control socket; the `--offline` recovery path holds the instance lock.
 - `migrate` and `migrate-status` are one-shot commands outside the daemon and
   must hold the same instance lock.
 - Do not run two daemon processes against the same PostgreSQL database or media
@@ -279,7 +329,7 @@ aiqiezi-server client-remove <endpoint-id>
 ```
 
 `set-password` changes the password through the running daemon over the local
-admin socket. It verifies the current password, stores a new Argon2id hash,
+local control socket. It verifies the current password, stores a new Argon2id hash,
 and by default clears the whitelist so every client must re-enroll. The
 `--keep-clients` option preserves the whitelist for password-only rotation.
 

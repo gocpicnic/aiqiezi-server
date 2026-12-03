@@ -130,8 +130,8 @@ impl Config {
         })
     }
 
-    pub fn admin_socket_path(&self) -> PathBuf {
-        self.runtime_dir.join("admin.sock")
+    pub fn local_socket_path(&self) -> PathBuf {
+        self.runtime_dir.join("local.sock")
     }
 
     pub fn server_lock_path(&self) -> PathBuf {
@@ -193,8 +193,8 @@ mod tests {
         assert_eq!(config.config_dir, PathBuf::from("/tmp/aiqiezi-test/config"));
         assert_eq!(config.runtime_dir, PathBuf::from("/run/aiqiezi"));
         assert_eq!(
-            config.admin_socket_path(),
-            PathBuf::from("/run/aiqiezi/admin.sock")
+            config.local_socket_path(),
+            PathBuf::from("/run/aiqiezi/local.sock")
         );
         assert_eq!(
             config.server_lock_path(),

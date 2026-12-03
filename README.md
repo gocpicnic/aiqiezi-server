@@ -69,9 +69,9 @@ aiqiezi-server daemon
     +-- PostgreSQL: metadata only (Phase 2)
     +-- content-addressed media storage: photos/videos
 
-server admin CLI
+server CLI
     |
-    | /run/aiqiezi/admin.sock
+    | /run/aiqiezi/local.sock
     v
 same aiqiezi-server daemon
 ```
@@ -79,7 +79,7 @@ same aiqiezi-server daemon
 There is one daemon process with two listeners:
 
 - a public iroh endpoint for clients;
-- a local Unix admin socket for server commands.
+- a local Unix control socket for server commands.
 
 Both listeners share the same database pool, media storage, whitelist cache,
 and shutdown coordinator. Do not run two daemon processes against the same
@@ -98,7 +98,7 @@ the server filesystem directly.
 - **Authentication**: bootstrap password, login, and password change over
   `/aiqiezi-auth/1`.
 - **Whitelist**: authorization by client EndpointId.
-- **Admin socket**: local-only server commands over a Unix domain socket.
+- **Local control socket**: local-only server commands over a Unix domain socket.
 - **Instance lock**: prevents two daemons from sharing one data directory.
 
 ## Security model
@@ -164,15 +164,15 @@ multi-user access is required.
 Server administration uses a local Unix domain socket:
 
 ```text
-/run/aiqiezi/admin.sock
+/run/aiqiezi/local.sock
 ```
 
-The admin socket is local-only. It is never exposed through iroh or TCP.
+The local control socket is local-only. It is never exposed through iroh or TCP.
 
 The socket and lock file live under `AIQIEZI_RUNTIME_DIR`:
 
 ```text
-/run/aiqiezi/admin.sock
+/run/aiqiezi/local.sock
 /run/aiqiezi/server.lock
 ```
 
@@ -221,7 +221,7 @@ Change the password without stopping the daemon:
 docker compose exec -it aiqiezi-server aiqiezi-server set-password
 ```
 
-The command sends the change to the running daemon over the admin socket. It
+The command sends the change to the running daemon over the local control socket. It
 verifies the current password and updates `keys/auth.json` immediately. By
 default all enrolled clients are cleared and must authenticate again with the
 new password. To keep existing enrolled clients authorized:
@@ -266,7 +266,7 @@ PostgreSQL is not part of the current stack; it will be added in Phase 2.
 Runtime-only files:
 
 ```text
-/run/aiqiezi/admin.sock
+/run/aiqiezi/local.sock
 /run/aiqiezi/server.lock
 ```
 
@@ -442,17 +442,17 @@ Phase 1, Phase 1B, and bootstrap authentication are implemented:
 - relay, DNS, and optional bind-address configuration
 - SIGINT/SIGTERM shutdown with router and endpoint cleanup
 - versioned JSON protocol envelopes in `aiqiezi-proto`
-- JSON Lines `server-info` and `status` commands over
+- JSON Lines `server-info`, `status`, and `ping` commands over
   `/aiqiezi-json/1`
 - bootstrap password login and `change-password` over `/aiqiezi-auth/1`
 - Argon2id password storage, must-change state, login rate limiting, and
   EndpointId whitelist enforcement at the iroh firewall
 - exclusive daemon instance lock
-- local Unix admin socket with restrictive permissions
+- local Unix control socket with restrictive permissions
 - read-only `whoami` command for the server EndpointId
 - `status`, `healthcheck`, `set-password`, and `shutdown` admin commands
 - Docker runtime image, Compose stack, and production deployment guide
-- in-process transport and lock/admin tests
+- in-process transport and lock/local control tests
 
 PostgreSQL, asset metadata, media storage, iroh-blobs, and admin-managed client
 whitelist commands are not implemented yet. Client authorization is currently

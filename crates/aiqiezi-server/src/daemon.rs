@@ -7,13 +7,13 @@
 
 use tracing::{info, warn};
 
-use crate::admin::{AdminServer, AdminState};
 use crate::config::Config;
 use crate::endpoint;
+use crate::local_control::{LocalServer, LocalState};
 use crate::lock::InstanceLock;
 use crate::shutdown::Shutdown;
 
-/// Run the single daemon process with the iroh and admin listeners.
+/// Run the single daemon process with the iroh and local control listeners.
 pub async fn run(config: &Config) -> anyhow::Result<()> {
     let configured_lock_path = config.server_lock_path();
     let lock = InstanceLock::acquire(&config.runtime_dir)?;
@@ -25,15 +25,15 @@ pub async fn run(config: &Config) -> anyhow::Result<()> {
 
     let shutdown = Shutdown::new();
     let running_endpoint = endpoint::start(config).await?;
-    let admin = match AdminServer::bind(
-        config.admin_socket_path(),
-        AdminState::new(
+    let local_control = match LocalServer::bind(
+        config.local_socket_path(),
+        LocalState::new(
             running_endpoint.id(),
             shutdown.clone(),
             running_endpoint.auth(),
         ),
     ) {
-        Ok(admin) => admin,
+        Ok(local_control) => local_control,
         Err(error) => {
             running_endpoint.shutdown().await?;
             return Err(error);
@@ -41,22 +41,22 @@ pub async fn run(config: &Config) -> anyhow::Result<()> {
     };
 
     info!(
-        socket = %config.admin_socket_path().display(),
-        "admin socket listening"
+        socket = %config.local_socket_path().display(),
+        "local control socket listening"
     );
     info!(
         data_dir = %config.data_dir.display(),
         "aiqiezi-server is running"
     );
 
-    let mut admin_task = tokio::spawn(admin.serve());
+    let mut local_task = tokio::spawn(local_control.serve());
     let mut signal_task = tokio::spawn(wait_for_signal(shutdown.clone()));
-    let mut admin_finished = false;
+    let mut local_finished = false;
 
     tokio::select! {
-        result = &mut admin_task => {
-            log_admin_result(result);
-            admin_finished = true;
+        result = &mut local_task => {
+            log_local_result(result);
+            local_finished = true;
         }
         _ = &mut signal_task => {}
     }
@@ -64,9 +64,9 @@ pub async fn run(config: &Config) -> anyhow::Result<()> {
     shutdown.trigger();
     signal_task.abort();
 
-    if !admin_finished {
-        if let Err(error) = admin_task.await {
-            warn!("admin task failed during shutdown: {error}");
+    if !local_finished {
+        if let Err(error) = local_task.await {
+            warn!("local control task failed during shutdown: {error}");
         }
     }
 
@@ -76,11 +76,11 @@ pub async fn run(config: &Config) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn log_admin_result(result: Result<anyhow::Result<()>, tokio::task::JoinError>) {
+fn log_local_result(result: Result<anyhow::Result<()>, tokio::task::JoinError>) {
     match result {
-        Ok(Ok(())) => info!("admin socket stopped"),
-        Ok(Err(error)) => warn!("admin socket failed: {error}"),
-        Err(error) => warn!("admin task failed: {error}"),
+        Ok(Ok(())) => info!("local control socket stopped"),
+        Ok(Err(error)) => warn!("local control socket failed: {error}"),
+        Err(error) => warn!("local control task failed: {error}"),
     }
 }
 

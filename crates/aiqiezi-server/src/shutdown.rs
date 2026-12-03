@@ -7,7 +7,7 @@
 
 use tokio::sync::watch;
 
-/// A cloneable shutdown signal shared by the signal handler and admin server.
+/// A cloneable shutdown signal shared by the signal handler and local control server.
 #[derive(Clone)]
 pub struct Shutdown {
     sender: watch::Sender<bool>,

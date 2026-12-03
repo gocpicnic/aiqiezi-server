@@ -1,0 +1,28 @@
+/*
+  crates/aiqiezi-server/src/json_handler/commands/mod.rs
+  Copyright 2026 aiqiezi. All rights reserved.
+  Use of this source code is governed by the AGPL-3.0
+  license that can be found in the LICENSE file.
+*/
+
+use aiqiezi_proto::{error_codes, Request, Response};
+
+use super::JsonState;
+
+mod ping;
+mod server_info;
+mod status;
+
+pub(super) fn dispatch(state: &JsonState, request: Request) -> Response {
+    let request_id = request.request_id;
+    match request.command.as_str() {
+        "ping" => ping::handle(request_id),
+        "server-info" => server_info::handle(state, request_id),
+        "status" => status::handle(state, request_id),
+        _ => Response::error(
+            request_id,
+            error_codes::UNKNOWN_COMMAND,
+            format!("unknown command: {}", request.command),
+        ),
+    }
+}

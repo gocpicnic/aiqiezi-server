@@ -8,7 +8,7 @@
 # Production deployment
 
 The current server provides the iroh endpoint, bootstrap password
-authentication, EndpointId whitelist enforcement, and the local admin socket.
+authentication, EndpointId whitelist enforcement, and the local control socket.
 PostgreSQL is not part of the current stack; it will be added in Phase 2.
 
 Deployment uses one self-contained `compose.yaml`. The deployed file contains
@@ -174,7 +174,7 @@ Change the password without stopping the daemon:
 docker compose exec -it aiqiezi-server aiqiezi-server set-password
 ```
 
-The command uses the running daemon's admin socket, so there is no downtime.
+The command uses the running daemon's local control socket, so there is no downtime.
 By default it clears the client whitelist; every client must authenticate again
 with the new password. Add `--keep-clients` to keep existing clients enrolled.
 
@@ -222,11 +222,11 @@ Stop the service cleanly:
 docker compose stop aiqiezi-server
 ```
 
-The admin socket `shutdown` command also stops the process cleanly, but the
+The local control socket `shutdown` command also stops the process cleanly, but the
 Compose restart policy will start the container again. Use `docker compose
 stop` when the service should remain stopped.
 
-The admin socket is inside the container at `/run/aiqiezi/admin.sock` and is
+The local control socket is inside the container at `/run/aiqiezi/local.sock` and is
 not exposed over TCP or iroh.
 
 ## Update and rollback

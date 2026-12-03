@@ -1,5 +1,5 @@
 /*
-  crates/aiqiezi-server/src/admin_client.rs
+  crates/aiqiezi-server/src/local_control/client.rs
   Copyright 2026 aiqiezi. All rights reserved.
   Use of this source code is governed by the AGPL-3.0
   license that can be found in the LICENSE file.
@@ -22,10 +22,10 @@ pub async fn request_with_params(
     command: &str,
     params: Value,
 ) -> anyhow::Result<Response> {
-    let socket_path = config.admin_socket_path();
+    let socket_path = config.local_socket_path();
     let stream = UnixStream::connect(&socket_path).await.with_context(|| {
         format!(
-            "connect to admin socket {}; is aiqiezi-server running?",
+            "connect to local control socket {}; is aiqiezi-server running?",
             socket_path.display()
         )
     })?;
@@ -38,23 +38,26 @@ pub async fn request_with_params(
         params,
     };
     let mut encoded = serde_json::to_vec(&request)
-        .map_err(|error| anyhow::anyhow!("encode admin request: {error}"))?;
+        .map_err(|error| anyhow::anyhow!("encode local control request: {error}"))?;
     encoded.push(b'\n');
     write_half
         .write_all(&encoded)
         .await
-        .context("write admin request")?;
-    write_half.flush().await.context("flush admin request")?;
+        .context("write local control request")?;
+    write_half
+        .flush()
+        .await
+        .context("flush local control request")?;
 
     let mut reader = BufReader::new(read_half);
     let mut line = String::new();
     let bytes = reader
         .read_line(&mut line)
         .await
-        .context("read admin response")?;
+        .context("read local control response")?;
     if bytes == 0 {
-        anyhow::bail!("admin socket closed without a response");
+        anyhow::bail!("local control socket closed without a response");
     }
 
-    serde_json::from_str(&line).context("parse admin response")
+    serde_json::from_str(&line).context("parse local control response")
 }

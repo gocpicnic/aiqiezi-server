@@ -12,7 +12,7 @@ Last updated: 2026-11-04
 ## Status
 
 Completed: Phase 0, Phase 0B, Phase 1, Phase 1B daemon infrastructure
-(instance lock, admin socket, startup/shutdown ordering, and admin tests), and
+(instance lock, local control socket, startup/shutdown ordering, and admin tests), and
 Phase 1C bootstrap password authentication.
 
 Docker runtime image, Compose stack, entrypoint, and manual build/push/save
@@ -44,7 +44,7 @@ architecture, deployment model, and non-goals.
 - The server is the single source of truth.
 - There is one daemon process with two listeners:
   - a public iroh endpoint for clients;
-  - a local Unix admin socket for server commands.
+  - a local Unix control socket for server commands.
 - Admin commands are local-only and never exposed through iroh.
 - The GUI is deferred until the server and CLI are functional.
 
@@ -67,7 +67,7 @@ Server network:     host network
 PostgreSQL network: not configured until Phase 2
 Data directory:     /mnt/data/aiqiezi
 Daemon model:       one process, two listeners
-Admin transport:    Unix domain socket /run/aiqiezi/admin.sock
+Local control transport:    Unix domain socket /run/aiqiezi/local.sock
 Admin protocol:     JSON Lines, one request per connection
 Instance lock:      /run/aiqiezi/server.lock
 Server platform:    linux/amd64 only
@@ -295,7 +295,7 @@ Acceptance:
 - errors use stable error codes;
 - responses are machine-readable.
 
-## Phase 1B — Daemon process and local admin control
+## Phase 1B — Daemon process and local control
 
 The server is one daemon process with two listeners:
 
@@ -306,7 +306,7 @@ aiqiezi-server start
 │   ├── /aiqiezi-json/1
 │   └── iroh-blobs
 └── UnixListener
-    └── /run/aiqiezi/admin.sock
+    └── /run/aiqiezi/local.sock
 ```
 
 Both listeners share the same application state. Do not run two daemon
@@ -332,11 +332,11 @@ Tests:
 - stale lock file without an owner does not block a new start;
 - socket and lock paths are in a non-world-writable directory.
 
-### Step 1B.2 — Admin socket and protocol
+### Step 1B.2 — Local control socket and protocol
 
 Implement:
 
-- `tokio::net::UnixListener` at `/run/aiqiezi/admin.sock`;
+- `tokio::net::UnixListener` at `/run/aiqiezi/local.sock`;
 - directory mode `0750`;
 - socket mode `0660` or stricter;
 - stale socket removal only when the instance lock is free;
@@ -436,7 +436,7 @@ Startup:
 3. Connect to PostgreSQL.
 4. Verify migrations are current.
 5. Initialize media storage.
-6. Create the admin UnixListener.
+6. Create the local control UnixListener.
 7. Bind the iroh endpoint.
 8. Start the iroh router.
 9. Write readiness state and log EndpointId/ticket.
@@ -450,7 +450,7 @@ Shutdown:
 2. Shut down the iroh router.
 3. Close the iroh endpoint.
 4. Close the PostgreSQL pool.
-5. Remove the admin socket.
+5. Remove the local control socket.
 6. Release the instance lock.
 ```
 
@@ -458,13 +458,13 @@ Shutdown:
 
 Test:
 
-- admin socket permissions;
+- local control socket permissions;
 - malformed JSON;
 - unknown command;
 - status response contains no secrets;
 - healthcheck success and failure;
 - duplicate daemon start;
-- clean shutdown from the admin socket;
+- clean shutdown from the local control socket;
 - stale socket removal;
 - simultaneous admin requests.
 
@@ -541,7 +541,7 @@ Implement:
 - `start` as the primary foreground daemon command, with `run` as an alias;
 - `whoami` as a read-only command that prints only the persistent server
   EndpointId and does not create a key;
-- `set-password` as an online admin command over the local admin socket that
+- `set-password` as an online admin command over the local control socket that
   verifies the old password, stores a new Argon2id hash, and clears the
   whitelist by default;
 - `set-password --keep-clients` to preserve the current whitelist during a
@@ -672,7 +672,7 @@ Tests use a disposable PostgreSQL database.
 
 ### Step 3.1 — Client administration commands
 
-Implement server-host commands over the local admin socket:
+Implement server-host commands over the local control socket:
 
 ```text
 aiqiezi-server client-add <endpoint-id> [--label NAME]
@@ -682,7 +682,7 @@ aiqiezi-server client-enable <endpoint-id>
 aiqiezi-server client-remove <endpoint-id>
 ```
 
-The CLI sends JSON to `/run/aiqiezi/admin.sock`; the daemon owns all database
+The CLI sends JSON to `/run/aiqiezi/local.sock`; the daemon owns all database
 writes and updates the in-memory whitelist cache immediately.
 
 Acceptance:
@@ -956,7 +956,7 @@ environment:
 
 Do not check out the full source repository on the production server.
 
-The admin Unix socket stays inside the container by default. Use:
+The local control Unix socket stays inside the container by default. Use:
 
 ```bash
 docker compose exec aiqiezi-server aiqiezi-server status
@@ -965,7 +965,7 @@ docker compose exec aiqiezi-server aiqiezi-server healthcheck
 ```
 
 Optional host-side access requires a bind-mounted `/run/aiqiezi` directory with
-restrictive permissions. Do not expose the admin socket over TCP or iroh.
+restrictive permissions. Do not expose the local control socket over TCP or iroh.
 
 If PostgreSQL reports a data-directory permission error, a one-time host-side
 `chown 999:999 /mnt/data/aiqiezi/postgres` is acceptable. This is troubleshooting,
@@ -989,7 +989,7 @@ script uses the other
 subcommands for migrations and readiness.
 
 `status`, `healthcheck`, client administration, and `shutdown` connect to the
-local Unix admin socket. `migrate` and `migrate-status` are one-shot commands
+local Unix control socket. `migrate` and `migrate-status` are one-shot commands
 that use PostgreSQL directly and must hold the daemon instance lock.
 
 Health checks verify:
@@ -1031,7 +1031,7 @@ Flow:
 6. Stop the server container.
 7. Run migrations as a one-shot job with the daemon lock free.
 8. Recreate only the server container.
-9. Wait for readiness through the admin socket.
+9. Wait for readiness through the local control socket.
 10. Restore the previous image on failure.
 11. Retain the backup and previous image for rollback.
 ```
@@ -1158,7 +1158,7 @@ Document:
 - every command;
 - pagination;
 - whitelist failures;
-- admin Unix socket protocol;
+- local control Unix socket protocol;
 - admin request/response envelopes and error codes.
 
 ### Step 8.2 — Client library handoff
@@ -1199,7 +1199,7 @@ Implemented:
 - Phase 0 — foundation, configuration, and logging;
 - Phase 0B — CI foundation and repository metadata;
 - Phase 1 — iroh endpoint, protocol envelopes, and JSON handling;
-- Phase 1B — instance lock, admin socket, shutdown ordering, and admin tests;
+- Phase 1B — instance lock, local control socket, shutdown ordering, and admin tests;
 - Phase 1C — bootstrap password, login/change-password, Argon2id storage, and
   EndpointId firewall;
 - Docker runtime image, Compose stack, and deployment documentation.

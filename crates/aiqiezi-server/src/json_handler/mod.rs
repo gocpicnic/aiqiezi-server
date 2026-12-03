@@ -1,5 +1,5 @@
 /*
-  crates/aiqiezi-server/src/json.rs
+  crates/aiqiezi-server/src/json_handler/mod.rs
   Copyright 2026 aiqiezi. All rights reserved.
   Use of this source code is governed by the AGPL-3.0
   license that can be found in the LICENSE file.
@@ -10,23 +10,35 @@ use std::time::Instant;
 use aiqiezi_proto::{error_codes, Request, Response, PROTOCOL_VERSION};
 use iroh::endpoint::Connection;
 use iroh::protocol::{AcceptError, ProtocolHandler};
-use serde_json::json;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tracing::{debug, warn};
 
-use crate::version;
+mod commands;
+
+#[derive(Debug, Clone)]
+pub(crate) struct JsonState {
+    pub(crate) endpoint_id: iroh::EndpointId,
+    pub(crate) started: Instant,
+}
+
+impl JsonState {
+    pub(crate) fn new(endpoint_id: iroh::EndpointId) -> Self {
+        Self {
+            endpoint_id,
+            started: Instant::now(),
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct JsonHandler {
-    endpoint_id: iroh::EndpointId,
-    started: Instant,
+    state: JsonState,
 }
 
 impl JsonHandler {
     pub fn new(endpoint: iroh::Endpoint) -> Self {
         Self {
-            endpoint_id: endpoint.id(),
-            started: Instant::now(),
+            state: JsonState::new(endpoint.id()),
         }
     }
 
@@ -53,32 +65,7 @@ impl JsonHandler {
             );
         }
 
-        let data = match request.command.as_str() {
-            "server-info" => json!({
-                "name": "aiqiezi-server",
-                "version": version::VERSION,
-                "build_date": version::BUILD_DATE,
-                "protocol_version": PROTOCOL_VERSION,
-                "endpoint_id": self.endpoint_id.to_string(),
-            }),
-            "status" => json!({
-                "name": "aiqiezi-server",
-                "version": version::VERSION,
-                "build_date": version::BUILD_DATE,
-                "protocol_version": PROTOCOL_VERSION,
-                "endpoint_id": self.endpoint_id.to_string(),
-                "uptime_secs": self.started.elapsed().as_secs(),
-            }),
-            _ => {
-                return Response::error(
-                    request.request_id,
-                    error_codes::UNKNOWN_COMMAND,
-                    format!("unknown command: {}", request.command),
-                );
-            }
-        };
-
-        Response::success(request.request_id, data)
+        commands::dispatch(&self.state, request)
     }
 
     async fn serve(&self, conn: Connection) -> anyhow::Result<()> {
@@ -134,44 +121,32 @@ impl ProtocolHandler for JsonHandler {
 }
 
 #[cfg(test)]
+pub(crate) mod test_support {
+    use super::JsonState;
+
+    pub fn state() -> JsonState {
+        JsonState::new(iroh::SecretKey::generate().public())
+    }
+}
+
+#[cfg(test)]
 mod tests {
+    use super::test_support::state;
     use super::JsonHandler;
     use aiqiezi_proto::{error_codes, Response, ALPN_JSON, PROTOCOL_VERSION};
     use iroh::endpoint::presets;
     use iroh::protocol::Router;
     use iroh::{Endpoint, RelayMode};
     use std::net::SocketAddr;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
     fn handler() -> JsonHandler {
-        let key = iroh::SecretKey::generate();
-        JsonHandler {
-            endpoint_id: key.public(),
-            started: Instant::now(),
-        }
+        JsonHandler { state: state() }
     }
 
     fn request(command: &str) -> String {
         format!(r#"{{"version":{PROTOCOL_VERSION},"command":"{command}"}}"#)
-    }
-
-    #[test]
-    fn server_info_succeeds() {
-        let handler = handler();
-        let response = handler.handle_line(&request("server-info"));
-        assert!(response.ok);
-        let data = response.data.unwrap();
-        assert_eq!(data["endpoint_id"], handler.endpoint_id.to_string());
-        assert_eq!(data["version"], crate::version::VERSION);
-        assert_eq!(data["build_date"], crate::version::BUILD_DATE);
-    }
-
-    #[test]
-    fn status_succeeds() {
-        let response = handler().handle_line(&request("status"));
-        assert!(response.ok);
-        assert!(response.data.unwrap()["uptime_secs"].is_u64());
     }
 
     #[test]

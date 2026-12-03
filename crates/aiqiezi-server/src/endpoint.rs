@@ -21,7 +21,7 @@ use crate::auth::AuthState;
 use crate::auth_handler::AuthHandler;
 use crate::config::Config;
 use crate::firewall::AuthHooks;
-use crate::json::JsonHandler;
+use crate::json_handler::JsonHandler;
 
 /// Load the persistent endpoint key without creating one.
 pub fn load_key(config: &Config) -> anyhow::Result<SecretKey> {
@@ -256,7 +256,7 @@ mod tests {
     use crate::auth_handler::AuthHandler;
     use crate::config::Config;
     use crate::firewall::AuthHooks;
-    use crate::json::JsonHandler;
+    use crate::json_handler::JsonHandler;
     use aiqiezi_proto::{error_codes, Response, ALPN_AUTH, ALPN_JSON, PROTOCOL_VERSION};
     use iroh::endpoint::{presets, Connection};
     use iroh::protocol::Router;
