@@ -7,23 +7,25 @@
 
 # Server Implementation Plan
 
-Last updated: 2026-11-04
+Last updated: 2026-12-03
 
 ## Status
 
 Completed: Phase 0, Phase 0B, Phase 1, Phase 1B daemon infrastructure
-(instance lock, local control socket, startup/shutdown ordering, and admin tests), and
-Phase 1C bootstrap password authentication.
+(instance lock, local control socket, startup/shutdown ordering, and admin tests),
+Phase 1C bootstrap password authentication, and the Phase 2 PostgreSQL
+foundation (connection pool, migration workflow, `clients` schema, repository,
+and database-aware status/health checks).
 
 Docker runtime image, Compose stack, entrypoint, and manual build/push/save
 workflow are implemented ahead of the main phase order. Docker image tags use
 the Cargo package version plus a `YYYYMMDDHHMMSS` UTC build timestamp. CI image
 publishing is still deferred.
 
-Deferred to Phase 2/3: database, migration, media-storage, and PostgreSQL
-whitelist fields in admin `status`/`healthcheck`, plus `reload-whitelist`.
+Deferred: Phase 2.4 domain schema and non-client repositories; Phase 3
+PostgreSQL-backed whitelist authorization; media storage and asset APIs.
 
-Next: Phase 2 — PostgreSQL foundation.
+Next: Phase 2.4 domain schema and Phase 3 whitelist authorization.
 
 ## Purpose
 
@@ -52,7 +54,7 @@ architecture, deployment model, and non-goals.
 
 ```text
 Rust edition:       2021
-PostgreSQL:         17 (Phase 2; not in current Compose stack)
+PostgreSQL:         17
 Content hash:       BLAKE3
 Asset ID:           UUID
 Search:             PostgreSQL FTS + jieba-rs + pg_trgm
@@ -64,7 +66,7 @@ Container user:     AIQIEZI_UID/AIQIEZI_GID, default 1000:1000
 Container startup:  root entrypoint initializes and drops privileges
 Setup script:       not required; one self-contained compose.yaml
 Server network:     host network
-PostgreSQL network: not configured until Phase 2
+PostgreSQL network: private bridge; published on 127.0.0.1:5432
 Data directory:     /mnt/data/aiqiezi
 Daemon model:       one process, two listeners
 Local control transport:    Unix domain socket /run/aiqiezi/local.sock
@@ -570,8 +572,8 @@ Implement:
 - startup connection check;
 - health-check query.
 
-When Phase 2 begins, add a development PostgreSQL service (for example under
-`compose/` or as a Compose profile).
+The development PostgreSQL service is `compose.dev.yaml`; use `make db-up`,
+`make db-migrate`, and `make test-db`.
 
 ### Step 2.2 — Migration workflow
 
@@ -620,8 +622,9 @@ create index on clients(enabled);
 ```
 
 Do not create users, auth sessions, or login-token tables. The bootstrap
-password hash remains a server-local file; the temporary file whitelist is
-migrated into the `clients` table.
+password hash and temporary file whitelist remain server-local until Phase 3,
+which imports enrolled EndpointIds into the `clients` table and makes it the
+authorization source.
 
 ### Step 2.4 — Domain schema
 
@@ -911,19 +914,13 @@ FFmpeg and video processing will live in a separate media-worker image later.
 
 ### Step 7.2 — Compose stack
 
-The current stack contains only `aiqiezi-server`, configured by one
-self-contained `compose.yaml` with inline environment values. PostgreSQL is
-added in Phase 2; the requirements below describe that future stack.
+The stack contains `aiqiezi-server` and `postgres`, configured by one
+self-contained `compose.yaml` with inline environment values.
 
 Current services:
 
 ```text
 aiqiezi-server
-```
-
-Phase 2 adds:
-
-```text
 postgres
 ```
 
@@ -1202,12 +1199,14 @@ Implemented:
 - Phase 1B — instance lock, local control socket, shutdown ordering, and admin tests;
 - Phase 1C — bootstrap password, login/change-password, Argon2id storage, and
   EndpointId firewall;
+- Phase 2.1-2.3 — PostgreSQL connection pool, migration workflow, `clients`
+  schema, database-aware status/health checks, and the clients repository;
 - Docker runtime image, Compose stack, and deployment documentation.
 
 Not implemented yet:
 
-- Phase 2 PostgreSQL foundation and migrations;
+- Phase 2.4 domain schema and asset/folder repositories;
 - Phase 3 PostgreSQL-backed client whitelist administration;
 - media storage, iroh-blobs, asset metadata, and read APIs.
 
-Next: Phase 2 — PostgreSQL foundation.
+Next: Phase 2.4 domain schema and Phase 3 whitelist authorization.

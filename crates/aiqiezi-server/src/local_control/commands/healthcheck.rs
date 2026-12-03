@@ -8,21 +8,40 @@
 use aiqiezi_proto::Response;
 use serde_json::json;
 
+use crate::db::Health;
 use crate::local_control::LocalState;
 
-pub(super) fn handle(_state: &LocalState, request_id: Option<String>) -> Response {
+pub(super) async fn handle(state: &LocalState, request_id: Option<String>) -> Response {
+    let (database, migrations, database_ok) = match state.db.as_ref() {
+        Some(db) => {
+            let status = db.check().await;
+            let database = status.health.as_str();
+            let migrations = match status.migrations.as_ref() {
+                Some(migrations) => migrations.as_str(),
+                None => "unavailable",
+            };
+            let ok = status.health == Health::Ok
+                && status
+                    .migrations
+                    .as_ref()
+                    .is_some_and(|migrations| migrations.is_current());
+            (database, migrations, Some(ok))
+        }
+        None => ("not_configured", "not_configured", None),
+    };
+
     Response::success(
         request_id,
         json!({
             "name": "aiqiezi-server",
-            "ok": true,
+            "ok": database_ok.unwrap_or(true),
             "checks": {
                 "daemon": "ok",
                 "local_socket": "ok",
                 "iroh_endpoint": "ok",
                 "auth": "ok",
-                "database": "not_configured",
-                "migrations": "not_configured",
+                "database": database,
+                "migrations": migrations,
                 "media_storage": "not_configured",
             },
         }),
@@ -34,10 +53,12 @@ mod tests {
     use super::handle;
     use crate::local_control::test_support::state;
 
-    #[test]
-    fn healthcheck_returns_ok() {
-        let response = handle(&state(), Some("test".to_string()));
+    #[tokio::test]
+    async fn healthcheck_returns_ok_without_a_database_handle() {
+        let response = handle(&state(), Some("test".to_string())).await;
         assert!(response.ok);
-        assert_eq!(response.data.unwrap()["ok"], true);
+        let data = response.data.unwrap();
+        assert_eq!(data["ok"], true);
+        assert_eq!(data["checks"]["database"], "not_configured");
     }
 }

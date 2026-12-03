@@ -11,7 +11,7 @@ pub(super) fn handle(request_id: Option<String>) -> Response {
     Response::error(
         request_id,
         error_codes::DATABASE_UNAVAILABLE,
-        "client whitelist database is not configured yet",
+        "client whitelist administration is not available until Phase 3",
     )
 }
 

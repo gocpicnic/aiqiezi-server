@@ -6,12 +6,14 @@
 */
 
 use aiqiezi_proto::Response;
-use serde_json::json;
+use serde_json::{json, Value};
 
 use crate::local_control::LocalState;
 use crate::version;
 
-pub(super) fn handle(state: &LocalState, request_id: Option<String>) -> Response {
+pub(super) async fn handle(state: &LocalState, request_id: Option<String>) -> Response {
+    let (database, migrations) = db_fields(state).await;
+
     Response::success(
         request_id,
         json!({
@@ -20,8 +22,8 @@ pub(super) fn handle(state: &LocalState, request_id: Option<String>) -> Response
             "build_date": version::BUILD_DATE,
             "endpoint_id": state.endpoint_id.to_string(),
             "uptime_secs": state.started.elapsed().as_secs(),
-            "database": {"status": "not_configured"},
-            "migrations": {"status": "not_configured"},
+            "database": database,
+            "migrations": migrations,
             "media_storage": {"status": "not_configured"},
             "auth": {
                 "mode": "password",
@@ -33,15 +35,37 @@ pub(super) fn handle(state: &LocalState, request_id: Option<String>) -> Response
     )
 }
 
+async fn db_fields(state: &LocalState) -> (Value, Value) {
+    let Some(db) = state.db.as_ref() else {
+        return (
+            json!({"status": "not_configured"}),
+            json!({"status": "not_configured"}),
+        );
+    };
+
+    let status = db.check().await;
+    let database = json!({"status": status.health.as_str()});
+    let migrations = match status.migrations {
+        Some(migrations) => json!({
+            "status": migrations.as_str(),
+            "applied": migrations.applied,
+            "pending": migrations.pending,
+        }),
+        None => json!({"status": "unavailable"}),
+    };
+
+    (database, migrations)
+}
+
 #[cfg(test)]
 mod tests {
     use super::handle;
     use crate::local_control::test_support::state;
 
-    #[test]
-    fn status_returns_safe_fields() {
+    #[tokio::test]
+    async fn status_returns_safe_fields() {
         let state = state();
-        let response = handle(&state, Some("test".to_string()));
+        let response = handle(&state, Some("test".to_string())).await;
         assert!(response.ok);
         let data = response.data.unwrap();
         assert_eq!(data["endpoint_id"], state.endpoint_id.to_string());

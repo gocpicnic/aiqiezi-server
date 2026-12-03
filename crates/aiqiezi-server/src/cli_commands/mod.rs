@@ -6,6 +6,8 @@
 */
 
 pub mod healthcheck;
+pub mod migrate;
+pub mod migrate_status;
 pub mod set_password;
 pub mod shutdown;
 pub mod start;
@@ -26,6 +28,8 @@ pub async fn run(command: Command, config: &Config) -> Result<(), AppError> {
             offline,
             keep_clients,
         } => set_password::run(config, offline, keep_clients).await,
+        Command::Migrate => migrate::run(config).await,
+        Command::MigrateStatus => migrate_status::run(config).await,
         Command::Status => status::run(config).await,
         Command::Healthcheck => healthcheck::run(config).await,
         Command::Shutdown => shutdown::run(config).await,

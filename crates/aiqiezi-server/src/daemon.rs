@@ -8,6 +8,7 @@
 use tracing::{info, warn};
 
 use crate::config::Config;
+use crate::db::Database;
 use crate::endpoint;
 use crate::local_control::{LocalServer, LocalState};
 use crate::lock::InstanceLock;
@@ -23,19 +24,34 @@ pub async fn run(config: &Config) -> anyhow::Result<()> {
         "instance lock acquired"
     );
 
+    let db = Database::connect(&config.database_url).await?;
+    info!("database connected");
+    if let Err(error) = prepare_database(config, &db).await {
+        db.close().await;
+        return Err(error);
+    }
+
     let shutdown = Shutdown::new();
-    let running_endpoint = endpoint::start(config).await?;
+    let running_endpoint = match endpoint::start(config).await {
+        Ok(endpoint) => endpoint,
+        Err(error) => {
+            db.close().await;
+            return Err(error);
+        }
+    };
     let local_control = match LocalServer::bind(
         config.local_socket_path(),
         LocalState::new(
             running_endpoint.id(),
             shutdown.clone(),
             running_endpoint.auth(),
+            Some(db.clone()),
         ),
     ) {
         Ok(local_control) => local_control,
         Err(error) => {
             running_endpoint.shutdown().await?;
+            db.close().await;
             return Err(error);
         }
     };
@@ -71,8 +87,26 @@ pub async fn run(config: &Config) -> anyhow::Result<()> {
     }
 
     running_endpoint.shutdown().await?;
+    db.close().await;
     info!("shutdown complete");
     drop(lock);
+    Ok(())
+}
+
+async fn prepare_database(config: &Config, db: &Database) -> anyhow::Result<()> {
+    if config.auto_migrate {
+        warn!("AIQIEZI_AUTO_MIGRATE is enabled; applying migrations at startup");
+        let status = db.migrate().await?;
+        info!(
+            applied = status.applied,
+            pending = status.pending,
+            "database migrations applied at startup"
+        );
+        return Ok(());
+    }
+
+    let status = db.ensure_current().await?;
+    info!(applied = status.applied, "database migrations are current");
     Ok(())
 }
 

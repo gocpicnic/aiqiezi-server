@@ -52,6 +52,20 @@ jobs:
     name: test
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: aiqiezi
+          POSTGRES_PASSWORD: aiqiezi-ci
+          POSTGRES_DB: aiqiezi
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd "pg_isready -U aiqiezi -d aiqiezi"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -60,4 +74,10 @@ jobs:
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
       - name: Run tests
-        run: cargo test --workspace
+        env:
+          DATABASE_URL: postgres://aiqiezi:aiqiezi-ci@127.0.0.1:5432/aiqiezi
+        run: cargo test --workspace --locked
+      - name: Run PostgreSQL integration tests
+        env:
+          DATABASE_URL: postgres://aiqiezi:aiqiezi-ci@127.0.0.1:5432/aiqiezi
+        run: cargo test --workspace --locked -- --ignored

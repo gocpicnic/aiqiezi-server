@@ -66,7 +66,7 @@ CLI / GUI
     v
 aiqiezi-server daemon
     |
-    +-- PostgreSQL: metadata only (Phase 2)
+    +-- PostgreSQL: metadata only
     +-- content-addressed media storage: photos/videos
 
 server CLI
@@ -90,8 +90,8 @@ the server filesystem directly.
 
 ## Main components
 
-- **PostgreSQL (Phase 2)**: metadata, folders, tags, search indexes, client
-  whitelist.
+- **PostgreSQL**: metadata, folders, tags, search indexes, and the Phase 3
+  client whitelist.
 - **Media storage**: photos and videos in a content-addressed tree.
 - **iroh JSON**: client control and metadata commands.
 - **iroh-blobs**: media upload and download.
@@ -201,14 +201,15 @@ a separate one-off container and is only used for one-shot operations such as
 `shutdown` exits the process; with the Compose restart policy Docker may start
 it again. Use `docker compose stop aiqiezi-server` when it should stay stopped.
 
-`whoami`, `status`, `healthcheck`, `set-password`, and `shutdown` are
-implemented. `whoami` prints only the server EndpointId and requires an
-existing server key. Bootstrap login, `change-password`, Argon2id password
-storage, and the EndpointId firewall are implemented. Database, migration, and
-media-storage fields currently report `not_configured` or
-`database_unavailable` until Phase 2/3. The `client-add`, `client-list`,
-`client-disable`, `client-enable`, and `client-remove` commands are deferred
-until Phase 3.
+`whoami`, `status`, `healthcheck`, `set-password`, `shutdown`, `migrate`, and
+`migrate-status` are implemented. `whoami` prints only the server EndpointId
+and requires an existing server key. Bootstrap login, `change-password`,
+Argon2id password storage, and the EndpointId firewall are implemented.
+`status` reports live database and migration state, and `healthcheck` fails
+when PostgreSQL is unreachable or migrations are pending. Media-storage fields
+still report `not_configured`. The client whitelist remains file-backed until
+Phase 3; the `client-add`, `client-list`, `client-disable`, `client-enable`,
+and `client-remove` commands are deferred until then.
 
 The daemon owns all writes. Client whitelist changes take effect for subsequent
 connections without restarting the daemon.
@@ -243,9 +244,19 @@ stopped. Use `docker compose exec`, not `docker compose run`, for the online
 path. NAS and Compose users normally use `change-password` from the client
 instead and do not need a terminal on the server host.
 
-PostgreSQL migrations are not implemented yet, and PostgreSQL is not part of
-the current stack. Phase 2 will add them as a one-shot operation outside the
-running daemon; the daemon will refuse to start when migrations are pending.
+PostgreSQL is required. The daemon connects to `AIQIEZI_DATABASE_URL`, refuses
+to start when migrations are pending, and applies schema changes only when
+`AIQIEZI_AUTO_MIGRATE=true` (development only). Apply migrations with the
+daemon stopped:
+
+```bash
+docker compose stop aiqiezi-server
+docker compose run --rm aiqiezi-server migrate
+docker compose up -d aiqiezi-server
+```
+
+`aiqiezi-server migrate-status` reports applied and pending versions without
+changing the database.
 
 ## Data layout
 
@@ -253,6 +264,7 @@ Production data lives outside the repository:
 
 ```text
 /mnt/data/aiqiezi/
+├── postgres/           # PostgreSQL data directory
 ├── media/
 ├── keys/
 │   └── auth.json       # Argon2id hash + temporary client whitelist
@@ -261,7 +273,8 @@ Production data lives outside the repository:
 └── logs/
 ```
 
-PostgreSQL is not part of the current stack; it will be added in Phase 2.
+PostgreSQL stores metadata only. Back up PostgreSQL and `keys/auth.json`
+together; media bytes remain in the content-addressed media tree.
 
 Runtime-only files:
 
@@ -287,13 +300,17 @@ cargo fmt --all
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
-Or use the Makefile:
+Or use the Makefile. The development PostgreSQL listens on `127.0.0.1:55432`:
 
 ```bash
+make db-up
+make db-migrate
 export AIQIEZI_BOOTSTRAP_PASSWORD='ChangeMe-123!'
-export AIQIEZI_DATABASE_URL='postgres://unused:unused@127.0.0.1/unused'
 make run       # build and run the server
 ```
+
+`make db-up` uses `postgres:17`. If that image is unavailable locally, override
+it with `make db-up POSTGRES_IMAGE=postgres:15`.
 
 While the server is running, use another terminal:
 
@@ -303,22 +320,22 @@ make healthcheck
 make shutdown
 ```
 
-Other useful targets: `make help`, `make run-debug`, `make build-static`,
-`make version`, `make fmt`, `make check`, `make test`, `make clippy`, and
-`make ci`.
+Other useful targets: `make help`, `make db-down`, `make db-status`,
+`make test-db`, `make run-debug`, `make build-static`, `make version`,
+`make fmt`, `make check`, `make test`, `make clippy`, and `make ci`.
 
 `make build` and `make build-static` set `BUILD_DATE`, which is embedded in
 the binary. Check it with:
 
 ```bash
 make version
-# aiqiezi-server 0.1.0 (build 20261104123045)
+# aiqiezi-server 0.2.0 (build 20261203041304)
 ```
 
 Run the daemon manually:
 
 ```bash
-AIQIEZI_DATABASE_URL='postgres://unused:unused@127.0.0.1/unused' \
+AIQIEZI_DATABASE_URL='postgres://aiqiezi:aiqiezi-dev@127.0.0.1:55432/aiqiezi' \
 AIQIEZI_BOOTSTRAP_PASSWORD='ChangeMe-123!' \
 AIQIEZI_RUNTIME_DIR='./data/run' \
   cargo run -p aiqiezi-server -- start
@@ -328,8 +345,8 @@ The Makefile does the same and falls back to `./data/run` when
 `AIQIEZI_RUNTIME_DIR` is unset. On first start the server creates
 `keys/secret_key.bin`, writes `keys/endpoint_ticket.txt`, and stores the
 bootstrap password hash and must-change state in `keys/auth.json` under
-`AIQIEZI_DATA_DIR`. PostgreSQL is not opened yet; the database URL is validated
-but reserved for Phase 2.
+`AIQIEZI_DATA_DIR`. The server connects to PostgreSQL and refuses to start
+until migrations are current; run `make db-migrate` first.
 
 Before the client CLI exists, the development example can exercise the auth
 protocol against a running server:
@@ -353,8 +370,8 @@ The build reads the manual semantic version from Cargo metadata and adds the
 UTC build timestamp, for example:
 
 ```text
-ghcr.io/gocpicnic/aiqiezi-server:v0.1.2
-ghcr.io/gocpicnic/aiqiezi-server:v0.1.2-20261203021912
+ghcr.io/gocpicnic/aiqiezi-server:v0.2.0
+ghcr.io/gocpicnic/aiqiezi-server:v0.2.0-20261203041304
 ```
 
 The build also tags the same image as:
@@ -434,12 +451,14 @@ deferred until there is a real ARM deployment target. Docker Desktop on macOS
 or Windows and native server builds on those platforms are not supported.
 
 Production Compose instructions are in [deploy/README.md](deploy/README.md).
-The current stack uses host networking and mounts only the media, keys, and
-config directories into the app container. PostgreSQL will be added in Phase 2.
+The stack uses host networking for the server, a private bridge network for
+PostgreSQL, and mounts the media, keys, config, and PostgreSQL data
+directories.
 
 ## Status
 
-Phase 1, Phase 1B, and bootstrap authentication are implemented:
+Phase 1, Phase 1B, bootstrap authentication, and the Phase 2 PostgreSQL
+foundation are implemented:
 
 - persistent EndpointId key and endpoint ticket
 - relay, DNS, and optional bind-address configuration
@@ -454,12 +473,17 @@ Phase 1, Phase 1B, and bootstrap authentication are implemented:
 - local Unix control socket with restrictive permissions
 - read-only `whoami` command for the server EndpointId
 - `status`, `healthcheck`, `set-password`, and `shutdown` admin commands
-- Docker runtime image, Compose stack, and production deployment guide
+- PostgreSQL connection pool and explicit `migrate` / `migrate-status` commands
+- `clients` schema and repository groundwork
+- database-aware `status` and `healthcheck`, including pending-migration refusal
+- Docker runtime image, Compose stack with PostgreSQL, and production
+  deployment guide
 - in-process transport and lock/local control tests
 
-PostgreSQL, asset metadata, media storage, iroh-blobs, and admin-managed client
-whitelist commands are not implemented yet. Client authorization is currently
-file-backed and bootstrap-enrolled. Next phase: Phase 2 PostgreSQL foundation.
+Asset metadata, media storage, iroh-blobs, the Phase 2.4 domain schema, and
+admin-managed client whitelist commands are not implemented yet. Client
+authorization is currently file-backed and bootstrap-enrolled. Next phase:
+Phase 2.4 domain schema and Phase 3 whitelist authorization.
 
 ## Documentation
 

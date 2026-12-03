@@ -9,6 +9,9 @@ MUSL_TARGET := x86_64-unknown-linux-musl
 CARGO_VERSION := $(shell $(CARGO) pkgid -p aiqiezi-server 2>/dev/null | sed 's/.*#//; s/[^A-Za-z0-9_.-]/-/g')
 BUILD_DATE := $(shell /bin/date -u +%Y%m%d%H%M%S)
 RUNTIME_DIR ?= ./data/run
+DEV_DATABASE_URL ?= postgres://aiqiezi:aiqiezi-dev@127.0.0.1:55432/aiqiezi
+COMPOSE_DEV_FILE ?= compose.dev.yaml
+POSTGRES_IMAGE ?= postgres:17
 IMAGE_REPO ?= ghcr.io/gocpicnic/aiqiezi-server
 APP_VERSION ?= v$(CARGO_VERSION)
 IMAGE_TAG ?= $(APP_VERSION)-$(BUILD_DATE)
@@ -23,6 +26,7 @@ LATEST_IMAGE := $(IMAGE_REPO):$(LATEST_TAG)
 
 # Declare all targets as PHONY.
 .PHONY: help build build-static setup-musl run run-debug version \
+	db-up db-down db-migrate db-status test-db \
 	status healthcheck shutdown docker-image docker-push docker-push-latest \
 	docker-save check-image-version fmt fmt-check check test clippy ci clean
 
@@ -36,6 +40,11 @@ help:
 	@printf '  make docker-save  Build and save all image tags into imagefiles/\n'
 	@printf '  make run          Build and run the server\n'
 	@printf '  make run-debug    Run the server through cargo without release optimization\n'
+	@printf '  make db-up        Start the development PostgreSQL service\n'
+	@printf '  make db-down      Stop the development PostgreSQL service\n'
+	@printf '  make db-migrate   Apply database migrations (daemon must be stopped)\n'
+	@printf '  make db-status    Show database migration status\n'
+	@printf '  make test-db      Run PostgreSQL integration tests\n'
 	@printf '  make status       Query the running daemon status\n'
 	@printf '  make healthcheck  Check the running daemon health\n'
 	@printf '  make shutdown     Shut down the running daemon\n'
@@ -94,31 +103,52 @@ docker-save: docker-image
 
 run: build
 	@set -a; if [ -f "$(ENV_PATH)" ]; then . "$(ENV_PATH)"; fi; set +a; \
-		export AIQIEZI_DATABASE_URL="$${AIQIEZI_DATABASE_URL:-postgres://unused:unused@127.0.0.1/unused}"; \
+		export AIQIEZI_DATABASE_URL="$${AIQIEZI_DATABASE_URL:-$(DEV_DATABASE_URL)}"; \
 		export AIQIEZI_RUNTIME_DIR="$${AIQIEZI_RUNTIME_DIR:-$(RUNTIME_DIR)}"; \
 		exec "./$(BIN)" start
 
 run-debug:
 	@set -a; if [ -f "$(ENV_PATH)" ]; then . "$(ENV_PATH)"; fi; set +a; \
-		export AIQIEZI_DATABASE_URL="$${AIQIEZI_DATABASE_URL:-postgres://unused:unused@127.0.0.1/unused}"; \
+		export AIQIEZI_DATABASE_URL="$${AIQIEZI_DATABASE_URL:-$(DEV_DATABASE_URL)}"; \
 		export AIQIEZI_RUNTIME_DIR="$${AIQIEZI_RUNTIME_DIR:-$(RUNTIME_DIR)}"; \
 		BUILD_DATE="$(BUILD_DATE)" exec $(CARGO) run -p aiqiezi-server -- start
 
+db-up:
+	POSTGRES_IMAGE="$(POSTGRES_IMAGE)" docker compose -f "$(COMPOSE_DEV_FILE)" up -d --wait postgres
+
+db-down:
+	docker compose -f "$(COMPOSE_DEV_FILE)" down
+
+db-migrate: build
+	@set -a; if [ -f "$(ENV_PATH)" ]; then . "$(ENV_PATH)"; fi; set +a; \
+		export AIQIEZI_DATABASE_URL="$${AIQIEZI_DATABASE_URL:-$(DEV_DATABASE_URL)}"; \
+		export AIQIEZI_RUNTIME_DIR="$${AIQIEZI_RUNTIME_DIR:-$(RUNTIME_DIR)}"; \
+		exec "./$(BIN)" migrate
+
+db-status: build
+	@set -a; if [ -f "$(ENV_PATH)" ]; then . "$(ENV_PATH)"; fi; set +a; \
+		export AIQIEZI_DATABASE_URL="$${AIQIEZI_DATABASE_URL:-$(DEV_DATABASE_URL)}"; \
+		export AIQIEZI_RUNTIME_DIR="$${AIQIEZI_RUNTIME_DIR:-$(RUNTIME_DIR)}"; \
+		exec "./$(BIN)" migrate-status
+
+test-db: db-up
+	DATABASE_URL="$(DEV_DATABASE_URL)" $(CARGO) test --workspace --locked -- --ignored
+
 status: build
 	@set -a; if [ -f "$(ENV_PATH)" ]; then . "$(ENV_PATH)"; fi; set +a; \
-		export AIQIEZI_DATABASE_URL="$${AIQIEZI_DATABASE_URL:-postgres://unused:unused@127.0.0.1/unused}"; \
+		export AIQIEZI_DATABASE_URL="$${AIQIEZI_DATABASE_URL:-$(DEV_DATABASE_URL)}"; \
 		export AIQIEZI_RUNTIME_DIR="$${AIQIEZI_RUNTIME_DIR:-$(RUNTIME_DIR)}"; \
 		exec "./$(BIN)" status
 
 healthcheck: build
 	@set -a; if [ -f "$(ENV_PATH)" ]; then . "$(ENV_PATH)"; fi; set +a; \
-		export AIQIEZI_DATABASE_URL="$${AIQIEZI_DATABASE_URL:-postgres://unused:unused@127.0.0.1/unused}"; \
+		export AIQIEZI_DATABASE_URL="$${AIQIEZI_DATABASE_URL:-$(DEV_DATABASE_URL)}"; \
 		export AIQIEZI_RUNTIME_DIR="$${AIQIEZI_RUNTIME_DIR:-$(RUNTIME_DIR)}"; \
 		exec "./$(BIN)" healthcheck
 
 shutdown: build
 	@set -a; if [ -f "$(ENV_PATH)" ]; then . "$(ENV_PATH)"; fi; set +a; \
-		export AIQIEZI_DATABASE_URL="$${AIQIEZI_DATABASE_URL:-postgres://unused:unused@127.0.0.1/unused}"; \
+		export AIQIEZI_DATABASE_URL="$${AIQIEZI_DATABASE_URL:-$(DEV_DATABASE_URL)}"; \
 		export AIQIEZI_RUNTIME_DIR="$${AIQIEZI_RUNTIME_DIR:-$(RUNTIME_DIR)}"; \
 		exec "./$(BIN)" shutdown
 

@@ -16,6 +16,7 @@ use tokio::net::{UnixListener, UnixStream};
 use tracing::{info, warn};
 
 use crate::auth::AuthState;
+use crate::db::Database;
 use crate::lock::create_runtime_dir;
 use crate::shutdown::Shutdown;
 
@@ -28,15 +29,22 @@ pub struct LocalState {
     pub started: Instant,
     pub shutdown: Shutdown,
     pub auth: AuthState,
+    pub db: Option<Database>,
 }
 
 impl LocalState {
-    pub fn new(endpoint_id: EndpointId, shutdown: Shutdown, auth: AuthState) -> Self {
+    pub fn new(
+        endpoint_id: EndpointId,
+        shutdown: Shutdown,
+        auth: AuthState,
+        db: Option<Database>,
+    ) -> Self {
         Self {
             endpoint_id,
             started: Instant::now(),
             shutdown,
             auth,
+            db,
         }
     }
 }
@@ -202,6 +210,7 @@ pub(crate) mod test_support {
                 started: Instant::now(),
                 shutdown: Shutdown::new(),
                 auth,
+                db: None,
             },
             auth_dir,
         )

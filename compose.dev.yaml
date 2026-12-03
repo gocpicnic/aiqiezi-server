@@ -1,0 +1,33 @@
+# compose.dev.yaml
+# Copyright 2026 aiqiezi. All rights reserved.
+# Use of this source code is governed by the AGPL-3.0
+# license that can be found in the LICENSE file.
+#
+# Development-only PostgreSQL. Production uses the PostgreSQL service in
+# compose.yaml instead.
+
+name: aiqiezi-dev
+
+services:
+  postgres:
+    image: ${POSTGRES_IMAGE:-postgres:17}
+    container_name: aiqiezi-postgres-dev
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:55432:5432"
+    environment:
+      POSTGRES_USER: aiqiezi
+      POSTGRES_PASSWORD: aiqiezi-dev
+      POSTGRES_DB: aiqiezi
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - aiqiezi-postgres-dev:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U aiqiezi -d aiqiezi"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+volumes:
+  aiqiezi-postgres-dev:

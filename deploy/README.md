@@ -8,8 +8,9 @@
 # Production deployment
 
 The current server provides the iroh endpoint, bootstrap password
-authentication, EndpointId whitelist enforcement, and the local control socket.
-PostgreSQL is not part of the current stack; it will be added in Phase 2.
+authentication, EndpointId whitelist enforcement, the local control socket, and
+PostgreSQL schema migrations. PostgreSQL is part of the stack and is required
+for the server to start.
 
 Deployment uses one self-contained `compose.yaml`. The deployed file contains
 secrets, so set it to mode `0600` and never commit it.
@@ -19,6 +20,7 @@ secrets, so set it to mode `0600` and never commit it.
 - Linux host with Docker Engine and Compose v2.
 - `linux/amd64` server image.
 - Host networking for the server service.
+- PostgreSQL 17 on a private bridge network, published on `127.0.0.1:5432`.
 - Docker Desktop on macOS or Windows is not supported.
 - ARM64 hosts are not supported yet.
 
@@ -34,8 +36,8 @@ make docker-push
 build tags the semantic version, a dated image, and `latest`:
 
 ```text
-ghcr.io/gocpicnic/aiqiezi-server:v0.1.2
-ghcr.io/gocpicnic/aiqiezi-server:v0.1.2-20261203024124
+ghcr.io/gocpicnic/aiqiezi-server:v0.2.0
+ghcr.io/gocpicnic/aiqiezi-server:v0.2.0-20261203041304
 ghcr.io/gocpicnic/aiqiezi-server:latest
 ```
 
@@ -79,12 +81,12 @@ This creates semantic, dated, and `latest` tags. Export all three:
 
 ```bash
 IMAGE=ghcr.io/gocpicnic/aiqiezi-server
-TAG=v0.1.2-20261203024124
+TAG=v0.2.0-20261203041304
 ARCHIVE=imagefiles/aiqiezi-server-${TAG}.tar
 
 mkdir -p imagefiles
 docker save -o "$ARCHIVE" \
-  "${IMAGE}:v0.1.2" \
+  "${IMAGE}:v0.2.0" \
   "${IMAGE}:${TAG}" \
   "${IMAGE}:latest"
 
@@ -116,6 +118,26 @@ COMPOSE_FILE=/mnt/data/aiqiezi-server/compose.yaml
 COMPOSE_DIR=/mnt/data/aiqiezi-server
 CONTAINER=aiqiezi-server-manual
 
+# Start PostgreSQL first and wait until it is healthy.
+docker compose \
+  -p "$COMPOSE_PROJECT" \
+  -f "$COMPOSE_FILE" \
+  --project-directory "$COMPOSE_DIR" \
+  up -d postgres
+
+# Migrations are a one-shot step with the daemon stopped.
+docker compose \
+  -p "$COMPOSE_PROJECT" \
+  -f "$COMPOSE_FILE" \
+  --project-directory "$COMPOSE_DIR" \
+  stop aiqiezi-server
+
+docker compose \
+  -p "$COMPOSE_PROJECT" \
+  -f "$COMPOSE_FILE" \
+  --project-directory "$COMPOSE_DIR" \
+  run --rm aiqiezi-server migrate
+
 docker compose \
   -p "$COMPOSE_PROJECT" \
   -f "$COMPOSE_FILE" \
@@ -125,6 +147,9 @@ docker compose \
 
 `--pull never` is intentional: the image was copied locally, so Compose must
 not try a slow or unavailable registry.
+
+The one-off `run` container does not share the daemon's `/run/aiqiezi` lock.
+Always stop the server before running migrations.
 
 Do not use `docker compose down -v`; the data directories are bind-mounted and
 must be preserved.
@@ -140,7 +165,9 @@ docker inspect "$CONTAINER" \
 docker exec "$CONTAINER" aiqiezi-server --version
 
 docker exec "$CONTAINER" aiqiezi-server status | jq \
-  '{ok, version:.data.version, build_date:.data.build_date, enabled_clients:.data.enabled_clients}'
+  '{ok, version:.data.version, build_date:.data.build_date,
+    database:.data.database, migrations:.data.migrations,
+    enabled_clients:.data.enabled_clients}'
 
 docker exec "$CONTAINER" aiqiezi-server healthcheck | jq \
   '{ok, checks:.data.checks}'
@@ -153,6 +180,9 @@ Expected:
 - container status `running` and health `healthy`;
 - `version` is the semantic version;
 - `build_date` is the exact build timestamp;
+- `database.status` is `ok`;
+- `migrations.status` is `current`;
+- `healthcheck` returns `ok: true` with `checks.database: ok`;
 - `enabled_clients` is unchanged;
 - `local_socket` is `ok`;
 - `/run/aiqiezi/local.sock` exists;
@@ -170,6 +200,11 @@ docker compose -p "$COMPOSE_PROJECT" -f "$COMPOSE_FILE" \
   --project-directory "$COMPOSE_DIR" \
   up -d --force-recreate --pull never
 ```
+
+Do not remove the PostgreSQL service or its data directory during a server
+image rollback. Migrations are forward-only; keep them additive so the
+previous image can still read the schema. `aiqiezi-server migrate-status`
+shows the applied versions.
 
 ## Release image archive
 
@@ -217,7 +252,17 @@ Edit `compose.yaml` directly. Replace every placeholder value, especially:
 AIQIEZI_UID
 AIQIEZI_GID
 AIQIEZI_BOOTSTRAP_PASSWORD
+POSTGRES_PASSWORD
+AIQIEZI_DATABASE_URL
 ```
+
+`AIQIEZI_DATABASE_URL` must use the same PostgreSQL password as
+`POSTGRES_PASSWORD`. Use a URL-safe password, or percent-encode reserved
+characters. A generated hexadecimal password is simplest.
+
+Phase 2A uses one PostgreSQL role for the application and migrations. Split
+the application and migration roles when the schema and deployment tooling are
+mature.
 
 `AIQIEZI_BOOTSTRAP_PASSWORD` is used only when no password hash exists. It must
 meet the password policy: 8-128 characters with uppercase, lowercase, digit,
@@ -237,17 +282,25 @@ If using GHCR:
 
 ```bash
 docker login ghcr.io
+docker compose pull postgres aiqiezi-server
 ```
 
-Validate and start the stack:
+Validate, start PostgreSQL, migrate, then start the server:
 
 ```bash
 docker compose config
+docker compose up -d postgres
+
+# Upgrades only: stop the daemon before the one-shot migration.
+docker compose stop aiqiezi-server
+docker compose run --rm aiqiezi-server migrate
+
 docker compose up -d
 docker compose ps
 ```
 
-The server uses host networking. PostgreSQL is not running.
+The server uses host networking. PostgreSQL is reachable on
+`127.0.0.1:5432` and is not exposed beyond loopback.
 
 ## First client enrollment
 
@@ -341,10 +394,13 @@ not exposed over TCP or iroh.
 
 ## Update and rollback
 
-The default Compose file uses `latest`:
+The default Compose file uses `latest`. Stop the daemon before migrations, run
+the one-shot migration, then recreate the server:
 
 ```bash
 docker compose pull aiqiezi-server
+docker compose stop aiqiezi-server
+docker compose run --rm aiqiezi-server migrate
 docker compose up -d aiqiezi-server
 ```
 
@@ -352,25 +408,59 @@ For an offline image transfer:
 
 ```bash
 docker load -i /tmp/aiqiezi-server-<tag>.tar
+docker compose stop aiqiezi-server
+docker compose run --rm aiqiezi-server migrate
 docker compose up -d --force-recreate aiqiezi-server
 ```
 
 Rollback by changing the image line in `compose.yaml` to the previous dated tag,
-then pulling or loading that image and recreating the container. PostgreSQL
-migrations do not exist yet; Phase 2 will define them.
+then pulling or loading that image and recreating the container. Keep the
+PostgreSQL service and its data directory in place. Migrations are
+forward-only; keep them additive so the previous image can still read the
+schema. An image rollback does not roll back database migrations.
 
 ## Data layout
 
 Application data is mounted individually:
 
 ```text
-/mnt/data/aiqiezi/media  -> /data/media
-/mnt/data/aiqiezi/keys   -> /data/keys
-/mnt/data/aiqiezi/config -> /data/config
+/mnt/data/aiqiezi/media    -> /data/media
+/mnt/data/aiqiezi/keys     -> /data/keys
+/mnt/data/aiqiezi/config   -> /data/config
+/mnt/data/aiqiezi/postgres -> /var/lib/postgresql/data
 ```
 
-The entrypoint creates and chowns the application directories. PostgreSQL will
-get its own data directory when it is added in Phase 2.
+The entrypoint creates and chowns only the application directories. PostgreSQL
+data is owned by the official `postgres` image. Do not chown or touch it from
+the server entrypoint. If PostgreSQL reports a data-directory permission error,
+a one-time host-side `chown 999:999 /mnt/data/aiqiezi/postgres` is acceptable.
+
+## Backup and restore
+
+Back up PostgreSQL and the keys together:
+
+```bash
+mkdir -p /mnt/data/aiqiezi/backups
+docker compose exec -T postgres \
+  pg_dump -U aiqiezi -d aiqiezi -Fc \
+  > "/mnt/data/aiqiezi/backups/aiqiezi-$(date -u +%Y%m%d%H%M%S).dump"
+
+tar -C /mnt/data/aiqiezi -czf \
+  "/mnt/data/aiqiezi/backups/keys-$(date -u +%Y%m%d%H%M%S).tar.gz" keys
+```
+
+Restore with the daemon stopped:
+
+```bash
+docker compose stop aiqiezi-server
+docker compose exec -T postgres \
+  pg_restore -U aiqiezi -d aiqiezi --clean --if-exists \
+  < /mnt/data/aiqiezi/backups/<dump-file>
+docker compose start aiqiezi-server
+```
+
+Test the restore procedure before relying on it. Media bytes are not in
+PostgreSQL; back up the media tree separately.
 
 Back up the iroh key and `keys/auth.json`. Losing the iroh key changes the
 server EndpointId; losing `auth.json` forces a bootstrap-password reset and

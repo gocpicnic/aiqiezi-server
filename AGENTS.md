@@ -155,7 +155,7 @@ crates/aiqiezi-server/src/
 - backups, integrity checks, and maintenance;
 - health and operational status.
 
-## PostgreSQL rules (Phase 2)
+## PostgreSQL rules
 
 - Metadata only; never store original photo/video bytes.
 - Every schema change must have a migration.
@@ -221,7 +221,9 @@ create table clients (
   environment values. Do not add an `env_file` or require a `.env`.
 - The deployed `compose.yaml` contains secrets and must be mode `0600`; never
   commit the filled-in copy.
-- PostgreSQL is not part of the current Compose stack; add it back in Phase 2.
+- PostgreSQL is part of the Compose stack. Run migrations as a separate
+  one-shot step with the daemon stopped; the server refuses to start when
+  migrations are pending.
 - Pushing a `v*` tag publishes a `docker save` archive, `compose.yaml`, and
   `SHA256SUMS` as GitHub Release assets, then publishes the GHCR version,
   dated, and `latest` tags.
@@ -367,9 +369,14 @@ cargo check --workspace
 cargo test --workspace
 cargo fmt --all
 cargo clippy --workspace --all-targets -- -D warnings
-sqlx migrate run
+make db-up
+make db-migrate
+make db-status
+make test-db
 cargo run -p aiqiezi-server -- start
 cargo run -p aiqiezi-server -- whoami
+cargo run -p aiqiezi-server -- migrate
+cargo run -p aiqiezi-server -- migrate-status
 cargo run -p aiqiezi-server -- set-password
 cargo run -p aiqiezi-server -- set-password --offline
 ```
@@ -393,7 +400,11 @@ For Markdown use an HTML comment with the same content.
 ## Testing rules
 
 - Unit-test protocol encoding, pagination, validation, and storage helpers.
-- Integration-test PostgreSQL migrations.
+- Integration-test PostgreSQL migrations and repository queries against a
+  disposable database.
+- PostgreSQL integration tests are ignored by default so `cargo test` stays
+  self-contained. Run them with `make test-db`; CI starts PostgreSQL and runs
+  both the unit and integration test passes.
 - Test media hash verification.
 - Test whitelist enforcement for allowed, unknown, disabled, and removed
   clients.

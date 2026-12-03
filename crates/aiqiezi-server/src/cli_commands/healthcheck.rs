@@ -13,5 +13,19 @@ pub async fn run(config: &Config) -> Result<(), AppError> {
     let response = client::request(config, "healthcheck")
         .await
         .map_err(AppError::Runtime)?;
-    super::print_local_response(response)
+    let healthy = response
+        .data
+        .as_ref()
+        .and_then(|data| data.get("ok"))
+        .and_then(|value| value.as_bool())
+        .unwrap_or(true);
+
+    super::print_local_response(response)?;
+
+    if !healthy {
+        return Err(AppError::Runtime(anyhow::anyhow!(
+            "healthcheck reported an unhealthy server"
+        )));
+    }
+    Ok(())
 }

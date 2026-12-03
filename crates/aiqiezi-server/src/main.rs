@@ -10,6 +10,7 @@ mod auth_handler;
 mod cli_commands;
 mod config;
 mod daemon;
+mod db;
 mod endpoint;
 mod error;
 mod firewall;
@@ -53,6 +54,10 @@ pub(crate) enum Command {
         #[arg(long)]
         keep_clients: bool,
     },
+    /// Apply pending database migrations; the daemon must be stopped
+    Migrate,
+    /// Show database migration status; the daemon must be stopped
+    MigrateStatus,
     /// Query the running daemon status
     Status,
     /// Check daemon health

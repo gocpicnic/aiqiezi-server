@@ -18,8 +18,8 @@ mod status;
 pub(super) async fn dispatch(state: &LocalState, request: Request) -> (Response, bool) {
     let request_id = request.request_id;
     match request.command.as_str() {
-        "status" => (status::handle(state, request_id), false),
-        "healthcheck" => (healthcheck::handle(state, request_id), false),
+        "status" => (status::handle(state, request_id).await, false),
+        "healthcheck" => (healthcheck::handle(state, request_id).await, false),
         "shutdown" => shutdown::handle(request_id),
         "set-password" => (
             set_password::handle(state, request_id, &request.params).await,
