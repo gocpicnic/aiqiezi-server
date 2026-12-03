@@ -284,7 +284,9 @@ Directories are walked by the client. Folders are sent before their files, and
 one JSON `import` request handles one entry. The first version is synchronous
 and sequential; a persistent import queue is deferred.
 
-Each verified blob receives a persistent `blob:<hash>` tag. Metadata lives in
+Each verified blob receives a persistent `blob:<hash>` tag. The server does
+not run automatic garbage collection; these tags are registration/audit
+metadata, and cleanup is an explicit maintenance action. Metadata lives in
 `assets` (unique content hash) and `vfs_nodes` (one active node per parent and
 name).
 
@@ -366,7 +368,7 @@ the binary. Check it with:
 
 ```bash
 make version
-# aiqiezi-server 0.3.0 (build 20261203060632)
+# aiqiezi-server 0.3.1 (build 20261203072027)
 ```
 
 Run the daemon manually:
@@ -407,8 +409,8 @@ The build reads the manual semantic version from Cargo metadata and adds the
 UTC build timestamp, for example:
 
 ```text
-ghcr.io/gocpicnic/aiqiezi-server:v0.3.0
-ghcr.io/gocpicnic/aiqiezi-server:v0.3.0-20261203060632
+ghcr.io/gocpicnic/aiqiezi-server:v0.3.1
+ghcr.io/gocpicnic/aiqiezi-server:v0.3.1-20261203072027
 ```
 
 The build also tags the same image as:

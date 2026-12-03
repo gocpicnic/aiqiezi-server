@@ -36,8 +36,8 @@ make docker-push
 build tags the semantic version, a dated image, and `latest`:
 
 ```text
-ghcr.io/gocpicnic/aiqiezi-server:v0.3.0
-ghcr.io/gocpicnic/aiqiezi-server:v0.3.0-20261203060632
+ghcr.io/gocpicnic/aiqiezi-server:v0.3.1
+ghcr.io/gocpicnic/aiqiezi-server:v0.3.1-20261203072027
 ghcr.io/gocpicnic/aiqiezi-server:latest
 ```
 
@@ -81,12 +81,12 @@ This creates semantic, dated, and `latest` tags. Export all three:
 
 ```bash
 IMAGE=ghcr.io/gocpicnic/aiqiezi-server
-TAG=v0.3.0-20261203060632
+TAG=v0.3.1-20261203072027
 ARCHIVE=imagefiles/aiqiezi-server-${TAG}.tar
 
 mkdir -p imagefiles
 docker save -o "$ARCHIVE" \
-  "${IMAGE}:v0.3.0" \
+  "${IMAGE}:v0.3.1" \
   "${IMAGE}:${TAG}" \
   "${IMAGE}:latest"
 
@@ -443,8 +443,9 @@ Compose file regardless of the deployment path.
 
 `./media` is the iroh-blobs `FsStore` root. It contains content-addressed
 `data/<hash>.data` files, outboards, and `blobs.db`. Do not edit or reorganize
-it manually. Imports create persistent `blob:<hash>` tags that protect
-registered content from garbage collection.
+it manually. The server does not run automatic garbage collection; imports
+create `blob:<hash>` tags as registration/audit metadata, and cleanup is an
+explicit maintenance action.
 
 The entrypoint creates and chowns only the application directories. PostgreSQL
 data is owned by the official `postgres` image. Do not chown or touch it from

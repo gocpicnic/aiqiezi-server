@@ -239,8 +239,11 @@ create index clients_enabled_idx on clients(enabled);
 - Deduplicate identical content by hash.
 - Never modify an original in place.
 - Keep storage paths configurable; do not hardcode production paths.
-- Protect current data from garbage collection with `blob:<hash>` tags.
-- Keep the store GC enabled; use temporary tags for in-flight imports.
+- Do not enable automatic garbage collection on the authoritative server
+  store. Use explicit maintenance/cleanup when it exists.
+- Treat `blob:<hash>` tags as registration/audit metadata, not a background
+  GC policy.
+- Use temporary tags for in-flight imports.
 - Do not enable iroh-blobs push requests for imports.
 - Test restore, not just backup.
 

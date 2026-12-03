@@ -6,16 +6,13 @@
 */
 
 use std::path::Path;
-use std::time::Duration;
 
 use anyhow::{bail, Context};
 use iroh::{Endpoint, EndpointId};
 use iroh_blobs::api::blobs::BlobStatus;
 use iroh_blobs::api::downloader::Shuffled;
 use iroh_blobs::api::Store;
-use iroh_blobs::store::fs::options::Options;
 use iroh_blobs::store::fs::FsStore;
-use iroh_blobs::store::GcConfig;
 use iroh_blobs::{BlobsProtocol, Hash, HashAndFormat};
 
 /// The content-addressed iroh-blobs store used for media data.
@@ -44,16 +41,9 @@ impl MediaStore {
     pub async fn load(media_dir: &Path) -> anyhow::Result<Self> {
         std::fs::create_dir_all(media_dir)
             .with_context(|| format!("create media directory {}", media_dir.display()))?;
-        let fs = {
-            let mut options = Options::new(media_dir);
-            options.gc = Some(GcConfig {
-                interval: Duration::from_secs(3600),
-                add_protected: None,
-            });
-            FsStore::load_with_opts(media_dir.join("blobs.db"), options)
-                .await
-                .context("load media blob store")?
-        };
+        let fs = FsStore::load(media_dir)
+            .await
+            .context("load media blob store")?;
         let store: Store = (*fs).clone();
         Ok(Self { _fs: fs, store })
     }
