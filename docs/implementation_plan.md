@@ -563,6 +563,8 @@ Tests:
 
 ## Phase 2 — PostgreSQL foundation
 
+Status: Steps 2.1-2.3 are implemented. Steps 2.4-2.5 remain deferred.
+
 ### Step 2.1 — Database connection
 
 Implement:
@@ -611,14 +613,16 @@ Schema:
 
 ```sql
 create table clients (
-    endpoint_id   bytea primary key,
+    endpoint_id bytea primary key
+        constraint clients_endpoint_id_length
+        check (octet_length(endpoint_id) = 32),
     label         text,
     enabled       boolean not null default true,
     created_at    timestamptz not null default now(),
     last_seen_at  timestamptz
 );
 
-create index on clients(enabled);
+create index clients_enabled_idx on clients(enabled);
 ```
 
 Do not create users, auth sessions, or login-token tables. The bootstrap
@@ -957,8 +961,9 @@ The local control Unix socket stays inside the container by default. Use:
 
 ```bash
 docker compose exec aiqiezi-server aiqiezi-server status
-docker compose exec aiqiezi-server aiqiezi-server client-add <endpoint-id>
 docker compose exec aiqiezi-server aiqiezi-server healthcheck
+# Phase 3 adds:
+docker compose exec aiqiezi-server aiqiezi-server client-add <endpoint-id>
 ```
 
 Optional host-side access requires a bind-mounted `/run/aiqiezi` directory with

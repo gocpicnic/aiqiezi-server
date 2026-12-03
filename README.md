@@ -144,16 +144,18 @@ accepted only for whitelisted EndpointIds. Clients must perform login and
 password change with their persistent iroh secret key; the server enrolls the
 EndpointId of the connection.
 
-Revocation:
+Phase 3 adds per-client revocation:
 
 ```bash
 aiqiezi-server client-disable <endpoint-id>
 aiqiezi-server client-remove <endpoint-id>
 ```
 
-The whitelist is file-backed until Phase 3 migrates client state to
-PostgreSQL. It is enforced at the iroh connection layer and protects both JSON
-and blob access.
+These commands are not implemented yet. Until Phase 3, the whitelist is
+file-backed under `keys/auth.json`. Individual revocation is not available;
+running `set-password` without `--keep-clients` clears the whitelist and
+requires every client to re-enroll. The whitelist is enforced at the iroh
+connection layer and protects both JSON and blob access.
 
 Initial blob access is a trusted-whitelist model: any whitelisted client may
 fetch any blob if it knows the content hash. Per-asset ACLs are deferred until
@@ -329,7 +331,7 @@ the binary. Check it with:
 
 ```bash
 make version
-# aiqiezi-server 0.2.0 (build 20261203041304)
+# aiqiezi-server 0.2.0 (build 20261203041653)
 ```
 
 Run the daemon manually:
@@ -371,7 +373,7 @@ UTC build timestamp, for example:
 
 ```text
 ghcr.io/gocpicnic/aiqiezi-server:v0.2.0
-ghcr.io/gocpicnic/aiqiezi-server:v0.2.0-20261203041304
+ghcr.io/gocpicnic/aiqiezi-server:v0.2.0-20261203041653
 ```
 
 The build also tags the same image as:

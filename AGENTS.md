@@ -165,6 +165,9 @@ crates/aiqiezi-server/src/
 - Use cursor pagination for large result sets; avoid deep OFFSET scans.
 - Keep transfer history prunable.
 - Back up PostgreSQL and media storage together.
+- Phase 2A uses one PostgreSQL role for the application and migrations. Split
+  the application and migration roles before the schema and deployment tooling
+  are mature.
 
 Core entities:
 
@@ -184,12 +187,16 @@ Clients are authorized by EndpointId:
 
 ```sql
 create table clients (
-    endpoint_id   bytea primary key,
+    endpoint_id bytea primary key
+        constraint clients_endpoint_id_length
+        check (octet_length(endpoint_id) = 32),
     label         text,
     enabled       boolean not null default true,
     created_at    timestamptz not null default now(),
     last_seen_at  timestamptz
 );
+
+create index clients_enabled_idx on clients(enabled);
 ```
 
 ## Media storage rules
@@ -215,10 +222,11 @@ create table clients (
 - Offline upgrades must follow the verified runbook in
   [deploy/README.md](deploy/README.md#offline-upgrade-runbook): export semantic,
   dated, and `latest` tags; verify checksums; load locally; recreate with
-  `--pull never`; then verify version, `build_date`, health, `local_socket`,
-  and enrolled clients.
-- The Compose deployment is one self-contained `compose.yaml` with inline
-  environment values. Do not add an `env_file` or require a `.env`.
+  `--pull never`; then verify version, `build_date`, database, migration
+  status, health, `local_socket`, and enrolled clients.
+- The production Compose deployment is one self-contained `compose.yaml` with
+  inline environment values. Do not add an `env_file` or require a `.env`.
+  `compose.dev.yaml` is development-only and is not a deployment file.
 - The deployed `compose.yaml` contains secrets and must be mode `0600`; never
   commit the filled-in copy.
 - PostgreSQL is part of the Compose stack. Run migrations as a separate
@@ -261,7 +269,8 @@ create table clients (
 - Local control socket permissions must be restrictive; never expose it over TCP or
   iroh.
 - Local control requests use JSON Lines, one request per connection.
-- The daemon owns database writes and updates the whitelist cache immediately.
+- The daemon owns database and auth-file writes and updates the whitelist
+  cache immediately.
 - `set-password` is a daemon-owned admin write. The online path uses the local
   control socket; the `--offline` recovery path holds the instance lock.
 - `migrate` and `migrate-status` are one-shot commands outside the daemon and
@@ -307,7 +316,8 @@ create table clients (
 - Run the application process as a non-root user; root is allowed only in the
   short-lived container entrypoint initialization.
 - Use minimum filesystem permissions.
-- Use least-privilege database roles.
+- Use least-privilege database roles. Phase 2A temporarily uses one role for
+  the application and migrations; split them before production hardening.
 - Keep relay tokens and database credentials in environment or secret files.
 - Do not expose Docker's socket to clients.
 - Do not weaken the whitelist for local development.
@@ -339,7 +349,8 @@ wrong identity. After that, the bootstrap value is ignored.
 The whitelist is the permanent authorization store. It is file-backed under
 `keys/` until Phase 3 migrates client state to PostgreSQL.
 
-Administrators can manage enrolled clients:
+Phase 3 adds PostgreSQL-backed client administration over the local control
+socket:
 
 ```text
 aiqiezi-server client-add <endpoint-id> [--label NAME]
@@ -349,6 +360,9 @@ aiqiezi-server client-enable <endpoint-id>
 aiqiezi-server client-remove <endpoint-id>
 ```
 
+These commands are not implemented yet. Until Phase 3, the whitelist is
+managed by `keys/auth.json` and the enrollment/password flows.
+
 `set-password` changes the password through the running daemon over the local
 local control socket. It verifies the current password, stores a new Argon2id hash,
 and by default clears the whitelist so every client must re-enroll. The
@@ -357,7 +371,7 @@ and by default clears the whitelist so every client must re-enroll. The
 The `--offline` option is a recovery path for terminal users. It requires the
 daemon to be stopped and holds the instance lock. Do not use the offline path
 through `docker compose run` while the daemon is running; the one-off container
-does not share the runtime directory lock.
+may not see the daemon's runtime lock. Stop the daemon first.
 
 Clients generate and persist their own iroh secret key. They never store the
 server password.

@@ -34,7 +34,7 @@ Security-sensitive areas include:
 
 - iroh EndpointId whitelist enforcement;
 - public iroh JSON and iroh-blobs handlers;
-- local admin Unix socket permissions;
+- local control Unix socket permissions;
 - PostgreSQL access and migrations;
 - media storage path handling and hash verification;
 - secrets and configuration handling.

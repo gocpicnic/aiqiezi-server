@@ -37,7 +37,7 @@ build tags the semantic version, a dated image, and `latest`:
 
 ```text
 ghcr.io/gocpicnic/aiqiezi-server:v0.2.0
-ghcr.io/gocpicnic/aiqiezi-server:v0.2.0-20261203041304
+ghcr.io/gocpicnic/aiqiezi-server:v0.2.0-20261203041653
 ghcr.io/gocpicnic/aiqiezi-server:latest
 ```
 
@@ -81,7 +81,7 @@ This creates semantic, dated, and `latest` tags. Export all three:
 
 ```bash
 IMAGE=ghcr.io/gocpicnic/aiqiezi-server
-TAG=v0.2.0-20261203041304
+TAG=v0.2.0-20261203041653
 ARCHIVE=imagefiles/aiqiezi-server-${TAG}.tar
 
 mkdir -p imagefiles
@@ -148,7 +148,8 @@ docker compose \
 `--pull never` is intentional: the image was copied locally, so Compose must
 not try a slow or unavailable registry.
 
-The one-off `run` container does not share the daemon's `/run/aiqiezi` lock.
+Do not run migrations while the daemon is running. The one-off container may
+not see the daemon's instance lock, so the lock is not a safety barrier.
 Always stop the server before running migrations.
 
 Do not use `docker compose down -v`; the data directories are bind-mounted and
