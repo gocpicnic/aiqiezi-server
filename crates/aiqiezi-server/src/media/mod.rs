@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Context};
 use iroh::{Endpoint, EndpointId};
 use iroh_blobs::api::blobs::BlobStatus;
+use iroh_blobs::api::downloader::Downloader;
 use iroh_blobs::api::tags::TagInfo;
 use iroh_blobs::api::Store;
 use iroh_blobs::store::fs::FsStore;
@@ -129,13 +130,27 @@ impl MediaStore {
         Ok(())
     }
 
+    pub fn downloader(&self, endpoint: &Endpoint) -> Downloader {
+        self.store.downloader(endpoint)
+    }
+
+    #[cfg(test)]
     pub async fn download_from_providers(
         &self,
         endpoint: &Endpoint,
         hash: Hash,
         providers: Vec<EndpointId>,
     ) -> anyhow::Result<()> {
-        let downloader = self.store.downloader(endpoint);
+        let downloader = self.downloader(endpoint);
+        self.download_with(&downloader, hash, providers).await
+    }
+
+    pub async fn download_with(
+        &self,
+        downloader: &Downloader,
+        hash: Hash,
+        providers: Vec<EndpointId>,
+    ) -> anyhow::Result<()> {
         // A Vec implements ContentDiscovery in iteration order, so the caller's
         // preferred provider (usually created_by) is tried first. The downloader
         // falls through to the remaining providers if that one is offline or

@@ -241,6 +241,8 @@ create index clients_enabled_idx on clients(enabled);
   `assets.created_by` and then trying the remaining clients in shuffled order.
   Preserve provider order; do not wrap the list in `Shuffled`, and fall through
   when the preferred provider is offline or lacks the blob.
+- Share one `Downloader` across the download manager so its connection pool is
+  reused across assets. Do not create a new downloader per asset.
 - One JSON `import` request handles one file or one folder. The client walks
   directories and sends folders in pre-order before their files.
 - Import is asynchronous. The server inserts or re-queues PostgreSQL metadata

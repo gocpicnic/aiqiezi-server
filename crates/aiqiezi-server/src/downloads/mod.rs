@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use chrono::{Duration as ChronoDuration, Utc};
 use iroh::{Endpoint, EndpointId};
+use iroh_blobs::api::downloader::Downloader;
 use iroh_blobs::Hash;
 use rand::seq::SliceRandom;
 use tokio::sync::Notify;
@@ -42,9 +43,10 @@ pub async fn run(
         Err(error) => warn!("reset interrupted asset downloads failed: {error:#}"),
     }
 
+    let downloader = media.downloader(&endpoint);
     let mut tasks = JoinSet::new();
     loop {
-        fill_tasks(&db, &media, &endpoint, &auth, &mut tasks).await;
+        fill_tasks(&db, &media, &downloader, &auth, &mut tasks).await;
 
         let notified = notify.notified();
         tokio::select! {
@@ -67,7 +69,7 @@ pub async fn run(
 async fn fill_tasks(
     db: &Database,
     media: &MediaStore,
-    endpoint: &Endpoint,
+    downloader: &Downloader,
     auth: &AuthState,
     tasks: &mut JoinSet<()>,
 ) {
@@ -87,10 +89,10 @@ async fn fill_tasks(
         for asset in candidates {
             let db = db.clone();
             let media = media.clone();
-            let endpoint = endpoint.clone();
+            let downloader = downloader.clone();
             let auth = auth.clone();
             tasks.spawn(async move {
-                download_asset(db, media, endpoint, auth, asset).await;
+                download_asset(db, media, downloader, auth, asset).await;
             });
         }
     }
@@ -99,7 +101,7 @@ async fn fill_tasks(
 async fn download_asset(
     db: Database,
     media: MediaStore,
-    endpoint: Endpoint,
+    downloader: Downloader,
     auth: AuthState,
     asset: AssetRecord,
 ) {
@@ -132,10 +134,7 @@ async fn download_asset(
         "downloading queued asset"
     );
 
-    if let Err(error) = media
-        .download_from_providers(&endpoint, hash, providers)
-        .await
-    {
+    if let Err(error) = media.download_with(&downloader, hash, providers).await {
         fail_asset(&db, &asset, error).await;
         return;
     }
