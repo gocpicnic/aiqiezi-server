@@ -37,7 +37,7 @@ build tags the semantic version, a dated image, and `latest`:
 
 ```text
 ghcr.io/gocpicnic/aiqiezi-server:v0.10.1
-ghcr.io/gocpicnic/aiqiezi-server:v0.10.1-<YYYYMMDDHHMMSS>
+ghcr.io/gocpicnic/aiqiezi-server:v0.10.1-20261204091452
 ghcr.io/gocpicnic/aiqiezi-server:latest
 ```
 
@@ -81,7 +81,7 @@ This creates semantic, dated, and `latest` tags. Export all three:
 
 ```bash
 IMAGE=ghcr.io/gocpicnic/aiqiezi-server
-TAG=v0.10.1-<YYYYMMDDHHMMSS>
+TAG=v0.10.1-20261204091452
 ARCHIVE=imagefiles/aiqiezi-server-${TAG}.tar
 
 mkdir -p imagefiles
