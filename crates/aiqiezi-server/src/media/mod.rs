@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Context};
 use iroh::{Endpoint, EndpointId};
 use iroh_blobs::api::blobs::BlobStatus;
-use iroh_blobs::api::downloader::Shuffled;
 use iroh_blobs::api::tags::TagInfo;
 use iroh_blobs::api::Store;
 use iroh_blobs::store::fs::FsStore;
@@ -137,8 +136,12 @@ impl MediaStore {
         providers: Vec<EndpointId>,
     ) -> anyhow::Result<()> {
         let downloader = self.store.downloader(endpoint);
+        // A Vec implements ContentDiscovery in iteration order, so the caller's
+        // preferred provider (usually created_by) is tried first. The downloader
+        // falls through to the remaining providers if that one is offline or
+        // does not have the blob.
         downloader
-            .download(hash, Shuffled::new(providers))
+            .download(hash, providers)
             .await
             .context("download blob from importing clients")?;
         Ok(())
@@ -234,6 +237,60 @@ mod tests {
 
         client_router.shutdown().await.unwrap();
         client.close().await;
+        server.close().await;
+    }
+
+    #[tokio::test]
+    async fn downloader_tries_providers_in_order_and_falls_back() {
+        let first_dir = tempfile::tempdir().unwrap();
+        let second_dir = tempfile::tempdir().unwrap();
+        let server_dir = tempfile::tempdir().unwrap();
+        let first_fs = FsStore::load(first_dir.path()).await.unwrap();
+        let first_store: Store = (*first_fs).clone();
+        let second_fs = FsStore::load(second_dir.path()).await.unwrap();
+        let second_store: Store = (*second_fs).clone();
+        let second_tag = second_store
+            .blobs()
+            .add_slice(b"fallback provider")
+            .await
+            .unwrap();
+
+        let lookup = MemoryLookup::new();
+        let first = endpoint_with_lookup(None).await;
+        let second = endpoint_with_lookup(None).await;
+        let server = endpoint_with_lookup(Some(lookup.clone())).await;
+        lookup.add_endpoint_info(first.addr());
+        lookup.add_endpoint_info(second.addr());
+        tokio::time::sleep(Duration::from_millis(250)).await;
+
+        let first_router = Router::builder(first.clone())
+            .accept(iroh_blobs::ALPN, BlobsProtocol::new(&first_store, None))
+            .spawn();
+        let second_router = Router::builder(second.clone())
+            .accept(iroh_blobs::ALPN, BlobsProtocol::new(&second_store, None))
+            .spawn();
+
+        let server_media = MediaStore::load(server_dir.path()).await.unwrap();
+        tokio::time::timeout(
+            Duration::from_secs(30),
+            server_media.download_from_providers(
+                &server,
+                second_tag.hash,
+                vec![first.id(), second.id()],
+            ),
+        )
+        .await
+        .expect("blob download timed out")
+        .unwrap();
+        assert_eq!(
+            server_media.complete_size(second_tag.hash).await.unwrap(),
+            Some(17)
+        );
+
+        first_router.shutdown().await.unwrap();
+        second_router.shutdown().await.unwrap();
+        first.close().await;
+        second.close().await;
         server.close().await;
     }
 }

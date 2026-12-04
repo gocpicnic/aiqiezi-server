@@ -238,7 +238,9 @@ create index clients_enabled_idx on clients(enabled);
   the blob. The tag is removed when the server reports skip or register.
 - The server never accepts iroh-blobs push requests for import. Its background
   download manager uses `Downloader` against all whitelisted clients, preferring
-  `assets.created_by` and then trying a shuffled list.
+  `assets.created_by` and then trying the remaining clients in shuffled order.
+  Preserve provider order; do not wrap the list in `Shuffled`, and fall through
+  when the preferred provider is offline or lacks the blob.
 - One JSON `import` request handles one file or one folder. The client walks
   directories and sends folders in pre-order before their files.
 - Import is asynchronous. The server inserts or re-queues PostgreSQL metadata
@@ -523,7 +525,8 @@ For Markdown use an HTML comment with the same content.
 - Test import path traversal and empty/control-character names.
 - Test asset deduplication, VFS name conflicts, and blob size mismatches.
 - Test the client-provider / server-downloader transport end to end.
-- Test that all whitelisted clients are used as download providers.
+- Test that all whitelisted clients are used as download providers and that an
+  unavailable first provider falls through to the next provider.
 - Test that the server does not accept iroh-blobs push requests for import.
 - PostgreSQL integration tests are ignored by default so `cargo test` stays
   self-contained. Run them with `make test-db`; CI starts PostgreSQL and runs

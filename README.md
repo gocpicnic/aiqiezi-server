@@ -306,9 +306,11 @@ server over `/aiqiezi-json/1`. The client returns as soon as PostgreSQL accepts
 the request; it does not wait for the blob transfer.
 
 The server is the iroh-blobs consumer. Its background download manager uses
-`Downloader` against all whitelisted clients, preferring the client that
-created the asset and then trying a shuffled whitelist. It does not accept
-iroh-blobs push requests for imports.
+`Downloader` against all whitelisted clients. The provider order is the client
+that created the asset first, followed by the remaining whitelist in shuffled
+order; if the preferred client is offline or lacks the blob, the downloader
+falls through to the next providers. It does not accept iroh-blobs push requests
+for imports.
 
 The server preflight uses PostgreSQL `assets.storage_status` and the VFS path.
 It does not query the blob store on a normal import check:
@@ -501,7 +503,7 @@ the binary. Check it with:
 
 ```bash
 make version
-# aiqiezi-server 0.10.0 (build 20261204060438)
+# aiqiezi-server 0.10.1 (build <YYYYMMDDHHMMSS>)
 ```
 
 Run the daemon manually:
@@ -542,8 +544,8 @@ The build reads the manual semantic version from Cargo metadata and adds the
 UTC build timestamp, for example:
 
 ```text
-ghcr.io/gocpicnic/aiqiezi-server:v0.10.0
-ghcr.io/gocpicnic/aiqiezi-server:v0.10.0-20261204060438
+ghcr.io/gocpicnic/aiqiezi-server:v0.10.1
+ghcr.io/gocpicnic/aiqiezi-server:v0.10.1-<YYYYMMDDHHMMSS>
 ```
 
 The build also tags the same image as:
