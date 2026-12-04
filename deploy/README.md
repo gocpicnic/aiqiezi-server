@@ -138,8 +138,9 @@ docker compose \
   --project-directory "$COMPOSE_DIR" \
   run --rm aiqiezi-server migrate
 
-# Persistent daily logs. Add `- ./logs:/data/logs` to the server volumes in
-# compose.yaml before upgrading to a release that writes file logs.
+# Persistent daily logs. The template mounts `./logs:/data/logs`. Deployments
+# that mount the whole data directory (`./data:/data`) already persist logs
+# under data/logs.
 mkdir -p "$COMPOSE_DIR/logs"
 
 docker compose \
