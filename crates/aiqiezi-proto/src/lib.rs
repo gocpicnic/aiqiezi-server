@@ -56,6 +56,15 @@ pub enum ImportAction {
     ParentMissing,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConflictPolicy {
+    #[default]
+    Error,
+    Skip,
+    Rename,
+}
+
 /// Parameters for one `import` request.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ImportParams {
@@ -73,6 +82,8 @@ pub struct ImportParams {
     pub source_modified_at_ms: Option<i64>,
     #[serde(default)]
     pub check_only: bool,
+    #[serde(default)]
+    pub conflict_policy: ConflictPolicy,
 }
 
 /// Result of one `import` request.
@@ -355,6 +366,7 @@ mod tests {
             source_created_at_ms: Some(1),
             source_modified_at_ms: Some(2),
             check_only: false,
+            conflict_policy: super::ConflictPolicy::Rename,
         };
 
         let encoded = serde_json::to_string(&params).unwrap();

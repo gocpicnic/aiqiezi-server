@@ -7,7 +7,9 @@
 
 use std::str::FromStr;
 
-use aiqiezi_proto::{error_codes, ImportAction, ImportKind, ImportParams, ImportResult, Response};
+use aiqiezi_proto::{
+    error_codes, ConflictPolicy, ImportAction, ImportKind, ImportParams, ImportResult, Response,
+};
 use iroh::EndpointId;
 use iroh_blobs::Hash;
 use serde_json::Value;
@@ -140,6 +142,8 @@ fn log_import_result(result: &ImportResult) {
             warn!(
                 action,
                 path = %result.path,
+                hash = ?result.content_hash,
+                existing_hash = ?result.existing_content_hash,
                 executed = result.executed,
                 size_bytes = ?result.size_bytes,
                 detail,
@@ -150,6 +154,8 @@ fn log_import_result(result: &ImportResult) {
             info!(
                 action,
                 path = %result.path,
+                hash = ?result.content_hash,
+                existing_hash = ?result.existing_content_hash,
                 executed = result.executed,
                 size_bytes = ?result.size_bytes,
                 detail,
@@ -319,11 +325,22 @@ async fn import_file(
             }
             Err(error) => return internal(request_id, error),
         };
-        if asset.content_hash.as_slice() != hash_bytes {
-            return conflict_with_asset(request_id, path, &node, &asset);
-        }
-        if asset.size_bytes != size_i64 {
-            return conflict_with_asset(request_id, path, &node, &asset);
+        if asset.content_hash.as_slice() != hash_bytes || asset.size_bytes != size_i64 {
+            return handle_file_conflict(
+                db,
+                download_notify,
+                remote_id,
+                parent_id,
+                name,
+                path,
+                &node,
+                &asset,
+                &hash,
+                size,
+                params,
+                request_id,
+            )
+            .await;
         }
 
         if asset.storage_status == STORAGE_STATUS_COMPLETE {
@@ -483,6 +500,155 @@ async fn import_file(
         request_id,
     )
     .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn handle_file_conflict(
+    db: &Database,
+    download_notify: &Notify,
+    remote_id: EndpointId,
+    parent_id: Option<Uuid>,
+    name: &str,
+    path: String,
+    node: &VfsNodeRecord,
+    asset: &AssetRecord,
+    attempted_hash: &Hash,
+    size: u64,
+    params: &ImportParams,
+    request_id: Option<String>,
+) -> Response {
+    match params.conflict_policy {
+        ConflictPolicy::Skip => result(
+            request_id,
+            ImportResult {
+                action: ImportAction::Skip,
+                executed: false,
+                transferred: false,
+                path,
+                asset_id: Some(asset.id.to_string()),
+                vfs_node_id: Some(node.id.to_string()),
+                content_hash: Some(attempted_hash.to_hex()),
+                size_bytes: Some(size),
+                existing_content_hash: Some(hash_hex(&asset.content_hash)),
+                message: Some("kept existing content because of conflict policy".to_string()),
+            },
+        ),
+        ConflictPolicy::Rename if params.check_only => conflict_with_asset(
+            request_id,
+            path,
+            node,
+            asset,
+            attempted_hash,
+            "path conflict; run without --check and use --on-conflict rename",
+        ),
+        ConflictPolicy::Rename => {
+            rename_conflicting_file(
+                db,
+                download_notify,
+                remote_id,
+                parent_id,
+                name,
+                &path,
+                asset,
+                attempted_hash,
+                size,
+                params,
+                request_id,
+            )
+            .await
+        }
+        ConflictPolicy::Error => conflict_with_asset(
+            request_id,
+            path,
+            node,
+            asset,
+            attempted_hash,
+            "path already contains different content",
+        ),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn rename_conflicting_file(
+    db: &Database,
+    download_notify: &Notify,
+    remote_id: EndpointId,
+    parent_id: Option<Uuid>,
+    name: &str,
+    original_path: &str,
+    existing_asset: &AssetRecord,
+    attempted_hash: &Hash,
+    size: u64,
+    params: &ImportParams,
+    request_id: Option<String>,
+) -> Response {
+    for index in 1..=1000 {
+        let candidate = renamed_name(name, index);
+        let candidate_path = renamed_path(original_path, &candidate);
+        let response = Box::pin(import_file(
+            db,
+            download_notify,
+            remote_id,
+            parent_id,
+            &candidate,
+            candidate_path,
+            None,
+            params,
+            request_id.clone(),
+        ))
+        .await;
+        if !response.ok {
+            return response;
+        }
+        let Some(mut import_result) = response_result(&response) else {
+            return response;
+        };
+        if import_result.action == ImportAction::Conflict {
+            continue;
+        }
+        import_result.existing_content_hash = Some(hash_hex(&existing_asset.content_hash));
+        import_result.message = Some(format!("renamed from {original_path}"));
+        return result(request_id, import_result);
+    }
+
+    result(
+        request_id,
+        ImportResult {
+            action: ImportAction::Conflict,
+            executed: false,
+            transferred: false,
+            path: original_path.to_string(),
+            asset_id: Some(existing_asset.id.to_string()),
+            vfs_node_id: None,
+            content_hash: Some(attempted_hash.to_hex()),
+            size_bytes: Some(size),
+            existing_content_hash: Some(hash_hex(&existing_asset.content_hash)),
+            message: Some("could not find a free renamed path".to_string()),
+        },
+    )
+}
+
+fn renamed_name(name: &str, index: u32) -> String {
+    match name.rsplit_once('.') {
+        Some((stem, extension)) if !stem.is_empty() && !extension.is_empty() => {
+            format!("{stem} ({index}).{extension}")
+        }
+        _ => format!("{name} ({index})"),
+    }
+}
+
+fn renamed_path(original_path: &str, candidate: &str) -> String {
+    match original_path.rsplit_once('/') {
+        Some((parent, _)) if !parent.is_empty() => format!("{parent}/{candidate}"),
+        _ => format!("/{candidate}"),
+    }
+}
+
+fn response_result(response: &Response) -> Option<ImportResult> {
+    response
+        .data
+        .as_ref()
+        .and_then(|data| serde_json::from_value(data.clone()).ok())
 }
 
 fn queued_result(
@@ -673,6 +839,8 @@ fn conflict_with_asset(
     path: String,
     node: &VfsNodeRecord,
     asset: &AssetRecord,
+    attempted_hash: &Hash,
+    message: &str,
 ) -> Response {
     result(
         request_id,
@@ -683,10 +851,10 @@ fn conflict_with_asset(
             path,
             asset_id: Some(asset.id.to_string()),
             vfs_node_id: Some(node.id.to_string()),
-            content_hash: None,
+            content_hash: Some(attempted_hash.to_hex()),
             size_bytes: None,
             existing_content_hash: Some(hash_hex(&asset.content_hash)),
-            message: Some("path already contains different content".to_string()),
+            message: Some(message.to_string()),
         },
     )
 }
@@ -742,7 +910,9 @@ mod tests {
     use crate::db::Database;
     use crate::json_handler::JsonState;
     use crate::media::MediaStore;
-    use aiqiezi_proto::{error_codes, ImportAction, ImportKind, ImportParams, ImportResult};
+    use aiqiezi_proto::{
+        error_codes, ConflictPolicy, ImportAction, ImportKind, ImportParams, ImportResult,
+    };
     use iroh::SecretKey;
     use iroh_blobs::Hash;
     use serde_json::Value;
@@ -765,6 +935,16 @@ mod tests {
     }
 
     fn file_params(hash: &Hash, size: u64, path: &str, check: bool) -> Value {
+        file_params_with_policy(hash, size, path, check, ConflictPolicy::Error)
+    }
+
+    fn file_params_with_policy(
+        hash: &Hash,
+        size: u64,
+        path: &str,
+        check: bool,
+        conflict_policy: ConflictPolicy,
+    ) -> Value {
         serde_json::to_value(ImportParams {
             kind: ImportKind::File,
             path: path.to_string(),
@@ -774,6 +954,7 @@ mod tests {
             source_created_at_ms: None,
             source_modified_at_ms: None,
             check_only: check,
+            conflict_policy,
         })
         .unwrap()
     }
@@ -788,6 +969,7 @@ mod tests {
             source_created_at_ms: None,
             source_modified_at_ms: None,
             check_only: check,
+            conflict_policy: aiqiezi_proto::ConflictPolicy::Error,
         })
         .unwrap()
     }
@@ -938,9 +1120,120 @@ mod tests {
         );
         assert_eq!(conflict.action, ImportAction::Conflict);
         assert_eq!(
+            conflict.content_hash.as_deref(),
+            Some(second_hash.to_hex().as_str())
+        );
+        assert_eq!(
             conflict.existing_content_hash.as_deref(),
             Some(first_hash.to_hex().as_str())
         );
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore = "requires PostgreSQL; run `make test-db`"]
+    async fn renames_a_conflicting_file(pool: PgPool) {
+        let (state, db, _dir) = state(pool).await;
+        let remote = owner();
+        let first_hash = Hash::new(b"first");
+        let second_hash = Hash::new(b"second");
+        let (asset, _) = db
+            .upsert_asset(
+                first_hash.as_bytes(),
+                5,
+                Some("text/plain"),
+                remote.as_bytes(),
+            )
+            .await
+            .unwrap();
+        db.insert_file(None, "photo.txt", asset.id, None, None)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let renamed = result(
+            handle(
+                &state,
+                remote,
+                Some("2".to_string()),
+                &file_params_with_policy(
+                    &second_hash,
+                    6,
+                    "/photo.txt",
+                    false,
+                    ConflictPolicy::Rename,
+                ),
+            )
+            .await,
+        );
+        assert_eq!(renamed.action, ImportAction::Queued);
+        assert_eq!(renamed.path, "/photo (1).txt");
+        assert_eq!(
+            renamed.content_hash.as_deref(),
+            Some(second_hash.to_hex().as_str())
+        );
+        assert_eq!(
+            renamed.existing_content_hash.as_deref(),
+            Some(first_hash.to_hex().as_str())
+        );
+        assert_eq!(renamed.message.as_deref(), Some("renamed from /photo.txt"));
+
+        let old = db.find_vfs_child(None, "photo.txt").await.unwrap().unwrap();
+        assert_eq!(old.asset_id, Some(asset.id));
+        let new = db
+            .find_vfs_child(None, "photo (1).txt")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(new.kind, "file");
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore = "requires PostgreSQL; run `make test-db`"]
+    async fn skips_a_conflicting_file_when_requested(pool: PgPool) {
+        let (state, db, _dir) = state(pool).await;
+        let remote = owner();
+        let first_hash = Hash::new(b"first");
+        let second_hash = Hash::new(b"second");
+        let (asset, _) = db
+            .upsert_asset(
+                first_hash.as_bytes(),
+                5,
+                Some("text/plain"),
+                remote.as_bytes(),
+            )
+            .await
+            .unwrap();
+        db.insert_file(None, "photo.txt", asset.id, None, None)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let skipped = result(
+            handle(
+                &state,
+                remote,
+                Some("2".to_string()),
+                &file_params_with_policy(
+                    &second_hash,
+                    6,
+                    "/photo.txt",
+                    false,
+                    ConflictPolicy::Skip,
+                ),
+            )
+            .await,
+        );
+        assert_eq!(skipped.action, ImportAction::Skip);
+        assert_eq!(skipped.path, "/photo.txt");
+        assert_eq!(
+            skipped.existing_content_hash.as_deref(),
+            Some(first_hash.to_hex().as_str())
+        );
+        assert!(db
+            .find_vfs_child(None, "photo (1).txt")
+            .await
+            .unwrap()
+            .is_none());
     }
 
     #[sqlx::test(migrations = "../../migrations")]

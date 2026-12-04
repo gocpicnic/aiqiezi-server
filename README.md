@@ -317,7 +317,17 @@ It does not query the blob store on a normal import check:
 - content complete but the path is missing: register the VFS node only;
 - content absent, `pending`, `failed`, or `missing`: insert or re-queue the
   asset with `pending`, insert the VFS node, and return `queued`;
-- same path with different content: conflict.
+- same path with different content: `conflict`.
+
+Import accepts an optional `conflict_policy`:
+
+- `error` (default): return `conflict` and keep the existing path;
+- `skip`: keep the existing content and report `skip`;
+- `rename`: keep the existing path and import the new content at the next free
+  sibling name, such as `/Pictures/a (1).jpg`.
+
+Renamed results report the actual path, the attempted hash in `content_hash`,
+the existing hash in `existing_content_hash`, and a `renamed from ...` message.
 
 `assets.storage_status` is `pending`, `downloading`, `complete`, `failed`, or
 `missing`. The download manager claims due `pending` and `failed` rows with

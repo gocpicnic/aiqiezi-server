@@ -259,8 +259,11 @@ create index clients_enabled_idx on clients(enabled);
   physically lost while marked complete, an explicit reconciliation command
   must mark it missing; do not silently trust the blob store or add automatic
   GC.
-- Same path with different content is a conflict. Do not silently replace or
-  duplicate the active VFS path.
+- Same path with different content is a conflict by default. Do not silently
+  replace or duplicate the active VFS path.
+- `conflict_policy = rename` may create a free sibling name such as
+  `a (1).jpg`; `skip` keeps the existing path. Renamed results must report the
+  actual path and preserve the attempted and existing hashes.
 - `assets.content_hash` is unique; `vfs_nodes` has one active node per
   `(parent, name)` and uses a partial unique index for soft deletion.
 - VFS reads resolve paths component-by-component, return only active nodes, and
@@ -512,8 +515,9 @@ For Markdown use an HTML comment with the same content.
 - Unit-test protocol encoding, pagination, validation, and storage helpers.
 - Integration-test PostgreSQL migrations and repository queries against a
   disposable database.
-- Test import preflight for skip, register, queued, conflict, and missing
-  parents.
+- Test import preflight for skip, register, queued, conflict, missing parents,
+  `skip` conflict policy, and automatic conflict renaming.
+- Test that import results and logs preserve attempted and existing hashes.
 - Test the download queue: claim, complete, failure backoff, interrupted
   `downloading` reset, and re-queueing `failed` or `missing` assets.
 - Test import path traversal and empty/control-character names.
