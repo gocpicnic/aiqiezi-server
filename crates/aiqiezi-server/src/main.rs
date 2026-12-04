@@ -155,7 +155,7 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<(), AppError> {
     let config = Config::from_env()?;
-    logging::init(&config.log_level).map_err(AppError::Logging)?;
+    logging::init(&config).map_err(AppError::Logging)?;
 
     tracing::info!(
         data_dir = %config.data_dir.display(),

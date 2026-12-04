@@ -36,8 +36,8 @@ make docker-push
 build tags the semantic version, a dated image, and `latest`:
 
 ```text
-ghcr.io/gocpicnic/aiqiezi-server:v0.8.0
-ghcr.io/gocpicnic/aiqiezi-server:v0.8.0-20261204021243
+ghcr.io/gocpicnic/aiqiezi-server:v0.9.0
+ghcr.io/gocpicnic/aiqiezi-server:v0.9.0-<YYYYMMDDHHMMSS>
 ghcr.io/gocpicnic/aiqiezi-server:latest
 ```
 
@@ -81,12 +81,12 @@ This creates semantic, dated, and `latest` tags. Export all three:
 
 ```bash
 IMAGE=ghcr.io/gocpicnic/aiqiezi-server
-TAG=v0.8.0-20261204021243
+TAG=v0.9.0-<YYYYMMDDHHMMSS>
 ARCHIVE=imagefiles/aiqiezi-server-${TAG}.tar
 
 mkdir -p imagefiles
 docker save -o "$ARCHIVE" \
-  "${IMAGE}:v0.8.0" \
+  "${IMAGE}:v0.9.0" \
   "${IMAGE}:${TAG}" \
   "${IMAGE}:latest"
 
@@ -137,6 +137,10 @@ docker compose \
   -f "$COMPOSE_FILE" \
   --project-directory "$COMPOSE_DIR" \
   run --rm aiqiezi-server migrate
+
+# Persistent daily logs. Add `- ./logs:/data/logs` to the server volumes in
+# compose.yaml before upgrading to a release that writes file logs.
+mkdir -p "$COMPOSE_DIR/logs"
 
 docker compose \
   -p "$COMPOSE_PROJECT" \
@@ -189,6 +193,9 @@ docker exec "$CONTAINER" aiqiezi-server vfs-ls / --limit 10 | jq \
   '{ok, path:.data.path, entries:.data.entries,
     next_cursor:.data.next_cursor, truncated:.data.truncated}'
 
+docker exec "$CONTAINER" sh -c \
+  'ls -l /data/logs && tail -n 5 /data/logs/aiqiezi-server.*.log'
+
 docker exec "$CONTAINER" ls -la /run/aiqiezi
 ```
 
@@ -203,6 +210,7 @@ Expected:
 - `media-status --deep` returns `ok: true`; the consistency counters are all
   zero for a healthy archive;
 - `vfs-ls /` and `vfs-count /` return `ok: true` with the expected tree;
+- `/data/logs/aiqiezi-server.YYYY-MM-DD.log` exists and contains startup lines;
 - `enabled_clients` is unchanged;
 - `local_socket` is `ok`;
 - `/run/aiqiezi/local.sock` exists;

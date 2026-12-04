@@ -13,6 +13,7 @@ use iroh_blobs::Hash;
 use serde_json::Value;
 use sqlx::types::chrono::{DateTime, Utc};
 use tokio::sync::Notify;
+use tracing::{info, warn};
 use uuid::Uuid;
 
 use crate::db::assets::{AssetRecord, FolderResolution, VfsNodeRecord, STORAGE_STATUS_COMPLETE};
@@ -51,38 +52,36 @@ pub(super) async fn handle(
     let parent_id = match db.resolve_folder_path(&parent_components).await {
         Ok(FolderResolution::Found(parent)) => parent,
         Ok(FolderResolution::Missing) => {
-            return result(
-                request_id,
-                ImportResult {
-                    action: ImportAction::ParentMissing,
-                    executed: false,
-                    transferred: false,
-                    path: normalized_path,
-                    asset_id: None,
-                    vfs_node_id: None,
-                    content_hash: None,
-                    size_bytes: None,
-                    existing_content_hash: None,
-                    message: Some("parent folder does not exist".to_string()),
-                },
-            );
+            let import_result = ImportResult {
+                action: ImportAction::ParentMissing,
+                executed: false,
+                transferred: false,
+                path: normalized_path,
+                asset_id: None,
+                vfs_node_id: None,
+                content_hash: None,
+                size_bytes: None,
+                existing_content_hash: None,
+                message: Some("parent folder does not exist".to_string()),
+            };
+            log_import_result(&import_result);
+            return result(request_id, import_result);
         }
         Ok(FolderResolution::NotFolder) => {
-            return result(
-                request_id,
-                ImportResult {
-                    action: ImportAction::Conflict,
-                    executed: false,
-                    transferred: false,
-                    path: normalized_path,
-                    asset_id: None,
-                    vfs_node_id: None,
-                    content_hash: None,
-                    size_bytes: None,
-                    existing_content_hash: None,
-                    message: Some("a path component is not a folder".to_string()),
-                },
-            );
+            let import_result = ImportResult {
+                action: ImportAction::Conflict,
+                executed: false,
+                transferred: false,
+                path: normalized_path,
+                asset_id: None,
+                vfs_node_id: None,
+                content_hash: None,
+                size_bytes: None,
+                existing_content_hash: None,
+                message: Some("a path component is not a folder".to_string()),
+            };
+            log_import_result(&import_result);
+            return result(request_id, import_result);
         }
         Err(error) => return internal(request_id, error),
     };
@@ -92,7 +91,7 @@ pub(super) async fn handle(
         Err(error) => return internal(request_id, error),
     };
 
-    match params.kind {
+    let response = match params.kind {
         ImportKind::Folder => {
             import_folder(
                 db,
@@ -119,6 +118,56 @@ pub(super) async fn handle(
             )
             .await
         }
+    };
+    log_import_response(&response);
+    response
+}
+
+fn log_import_response(response: &Response) {
+    let Some(data) = response.data.as_ref() else {
+        return;
+    };
+    if let Ok(result) = serde_json::from_value::<ImportResult>(data.clone()) {
+        log_import_result(&result);
+    }
+}
+
+fn log_import_result(result: &ImportResult) {
+    let action = import_action_name(result.action);
+    let detail = result.message.as_deref().unwrap_or("");
+    match result.action {
+        ImportAction::Conflict | ImportAction::ParentMissing => {
+            warn!(
+                action,
+                path = %result.path,
+                executed = result.executed,
+                size_bytes = ?result.size_bytes,
+                detail,
+                "import result"
+            );
+        }
+        _ => {
+            info!(
+                action,
+                path = %result.path,
+                executed = result.executed,
+                size_bytes = ?result.size_bytes,
+                detail,
+                "import result"
+            );
+        }
+    }
+}
+
+fn import_action_name(action: ImportAction) -> &'static str {
+    match action {
+        ImportAction::Skip => "skip",
+        ImportAction::Register => "register",
+        ImportAction::Upload => "upload",
+        ImportAction::Queued => "queued",
+        ImportAction::Create => "create",
+        ImportAction::Conflict => "conflict",
+        ImportAction::ParentMissing => "parent_missing",
     }
 }
 

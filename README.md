@@ -382,6 +382,36 @@ f  /README.txt  2.0 KiB  complete
 The JSON commands are the canonical interface for the CLI and agents. Human
 output is presentation-only and is rendered from the JSON response.
 
+## Logging
+
+The server logs to stderr and to daily rolling files:
+
+```text
+<AIQIEZI_DATA_DIR>/logs/aiqiezi-server.YYYY-MM-DD.log
+```
+
+Production uses `/data/logs`, which is bind-mounted from `./logs` beside
+`compose.yaml`. Logs remain available after container recreation.
+
+- `AIQIEZI_LOG_LEVEL` controls the filter; default is `info`.
+- `AIQIEZI_LOG_MAX_FILES` controls daily-file retention; default is 10,
+  maximum 365.
+- File logs disable ANSI colors; stderr retains terminal colors.
+- If the log directory is not writable, the server warns and continues with
+  stderr logging only.
+
+Useful commands:
+
+```bash
+docker compose exec aiqiezi-server \
+  tail -f "/data/logs/aiqiezi-server.$(date +%F).log"
+
+docker compose logs -f aiqiezi-server
+```
+
+Import results, download attempts, authentication events, database errors,
+and startup/shutdown messages are recorded in the file.
+
 ## Data layout
 
 Production data lives outside the repository, beside the deployed
@@ -400,9 +430,10 @@ Production data lives outside the repository, beside the deployed
 ```
 
 The Compose file uses relative paths (`./media`, `./keys`, `./config`,
-`./postgres`), so the data directories stay beside `compose.yaml` regardless
-of the deployment path. `/mnt/data/aiqiezi-server` is the example used by the
-manual deployment.
+`./logs`, `./postgres`), so the data directories stay beside `compose.yaml`
+regardless of the deployment path. `/mnt/data/aiqiezi-server` is the example
+used by the manual deployment. Create `./logs` before starting the server so
+the bind mount has the expected owner and permissions.
 
 PostgreSQL stores metadata only. Back up PostgreSQL and `keys/auth.json`
 together; media bytes remain in the content-addressed media tree.
@@ -460,7 +491,7 @@ the binary. Check it with:
 
 ```bash
 make version
-# aiqiezi-server 0.8.0 (build 20261204021243)
+# aiqiezi-server 0.9.0 (build <YYYYMMDDHHMMSS>)
 ```
 
 Run the daemon manually:
@@ -501,8 +532,8 @@ The build reads the manual semantic version from Cargo metadata and adds the
 UTC build timestamp, for example:
 
 ```text
-ghcr.io/gocpicnic/aiqiezi-server:v0.8.0
-ghcr.io/gocpicnic/aiqiezi-server:v0.8.0-20261204021243
+ghcr.io/gocpicnic/aiqiezi-server:v0.9.0
+ghcr.io/gocpicnic/aiqiezi-server:v0.9.0-<YYYYMMDDHHMMSS>
 ```
 
 The build also tags the same image as:

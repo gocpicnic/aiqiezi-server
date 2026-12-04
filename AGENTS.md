@@ -292,6 +292,21 @@ create index clients_enabled_idx on clients(enabled);
 - Do not enable iroh-blobs push requests for imports.
 - Test restore, not just backup.
 
+## Logging rules
+
+- Log to stderr for Docker and to daily rolling files under
+  `<AIQIEZI_DATA_DIR>/logs`.
+- Name files `aiqiezi-server.YYYY-MM-DD.log`.
+- Retain 10 daily files by default; allow `AIQIEZI_LOG_MAX_FILES` up to 365.
+- Keep the logs directory private and owned by the application UID.
+- File logs must not use ANSI colors; stderr may.
+- If the log directory is not writable, warn and continue with stderr only.
+- Record import results, download attempts, authentication events, database
+  failures, startup, and shutdown. Never log passwords, password hashes,
+  endpoint tickets, relay tokens, or client secret keys.
+- The Compose deployment must bind-mount `./logs` at `/data/logs`; otherwise
+  file logs disappear when the container is recreated.
+
 ## Container startup rules
 
 - Server binary is compiled outside Docker for
@@ -525,6 +540,7 @@ For Markdown use an HTML comment with the same content.
 - Test online admin `set-password`, `--keep-clients`, stale-password rejection,
   and the offline lock fallback.
 - Test that passwords and hashes never appear in logs or responses.
+- Test daily log file creation, retention parsing, and stderr fallback.
 - Test that JSON and blob connections are rejected for unauthorized peers.
 - Test backup/restore procedures for metadata.
 - Never require production data or production secrets in tests.

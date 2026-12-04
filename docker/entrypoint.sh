@@ -36,9 +36,10 @@ mkdir -p \
     "$DATA_DIR/keys" \
     "$DATA_DIR/media" \
     "$DATA_DIR/config" \
+    "$DATA_DIR/logs" \
     "$RUNTIME_DIR"
 
-chmod 0700 "$DATA_DIR/keys"
+chmod 0700 "$DATA_DIR/keys" "$DATA_DIR/logs"
 chmod 0750 "$DATA_DIR/media" "$DATA_DIR/config" "$RUNTIME_DIR"
 
 # Keys and runtime files contain sensitive state and should always belong to
@@ -47,6 +48,7 @@ chmod 0750 "$DATA_DIR/media" "$DATA_DIR/config" "$RUNTIME_DIR"
 chown -R "$UID_VALUE:$GID_VALUE" \
     "$DATA_DIR/keys" \
     "$DATA_DIR/config" \
+    "$DATA_DIR/logs" \
     "$RUNTIME_DIR"
 chown "$UID_VALUE:$GID_VALUE" "$DATA_DIR/media"
 

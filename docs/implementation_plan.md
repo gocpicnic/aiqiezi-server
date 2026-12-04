@@ -17,7 +17,8 @@ Phase 1C bootstrap password authentication, the Phase 2 PostgreSQL foundation
 (connection pool, migration workflow, `clients` schema, repository, and
 database-aware status/health checks), and Phase 2.4 asset/VFS metadata plus the
 asynchronous PostgreSQL-backed import queue, all-whitelist client-provider
-download manager, storage diagnostics, and PostgreSQL-backed VFS read commands.
+download manager, storage diagnostics, PostgreSQL-backed VFS read commands, and
+daily rolling server logs.
 
 Docker runtime image, Compose stack, entrypoint, and manual build/push/save
 workflow are implemented ahead of the main phase order. Docker image tags use
@@ -687,7 +688,8 @@ Implemented:
 - PostgreSQL-only import preflight (no blob-store query on normal checks);
 - active-path uniqueness in `vfs_nodes`;
 - persistent `blob:<hash>` tags and media-store health checks;
-- server tests for skip, register, queued decisions, conflicts, and paths.
+- server tests for skip, register, queued decisions, conflicts, and paths;
+- stderr plus daily rolling file logs under `<AIQIEZI_DATA_DIR>/logs`.
 
 ### Step 2.4b — Asynchronous import queue
 
