@@ -70,8 +70,14 @@ pub(super) async fn handle(
     let migrations = database
         .migrations
         .as_ref()
-        .map(|migrations| migrations.as_str())
-        .unwrap_or("unavailable");
+        .map(|migrations| {
+            json!({
+                "status": migrations.as_str(),
+                "applied": migrations.applied,
+                "pending": migrations.pending,
+            })
+        })
+        .unwrap_or_else(|| json!({"status": "unavailable"}));
     let migrations_current = database
         .migrations
         .as_ref()
@@ -92,8 +98,19 @@ pub(super) async fn handle(
             "deep": params.deep,
             "checks": {
                 "database": database.health.as_str(),
-                "migrations": migrations,
+                "migrations": database
+                    .migrations
+                    .as_ref()
+                    .map(|migrations| migrations.as_str())
+                    .unwrap_or("unavailable"),
                 "media_storage": media_health.as_str(),
+            },
+            "database": {
+                "status": database.health.as_str(),
+                "migrations": migrations,
+            },
+            "media": {
+                "status": media_health.as_str(),
             },
             "assets": report.assets,
             "queue": report.queue,
@@ -135,6 +152,10 @@ mod tests {
         assert_eq!(data["deep"], true);
         assert_eq!(data["checks"]["database"], "ok");
         assert_eq!(data["checks"]["migrations"], "current");
+        assert_eq!(data["database"]["status"], "ok");
+        assert_eq!(data["database"]["migrations"]["applied"], 4);
+        assert_eq!(data["database"]["migrations"]["pending"], 0);
+        assert_eq!(data["media"]["status"], "ok");
         assert_eq!(data["assets"]["total"], 0);
         assert_eq!(data["store"]["tags"], 0);
         assert_eq!(data["consistency"]["consistent"], true);
