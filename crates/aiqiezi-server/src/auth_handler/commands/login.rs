@@ -66,7 +66,10 @@ pub(super) async fn handle(
         );
     }
 
-    match state.enroll_client_if_revision(remote_id, password_revision) {
+    match state
+        .enroll_client_if_revision(remote_id, password_revision)
+        .await
+    {
         Ok(true) => {}
         Ok(false) => {
             return Response::error(

@@ -14,7 +14,6 @@ use iroh::address_lookup::{DnsAddressLookup, PkarrPublisher, PkarrResolver};
 use iroh::endpoint::presets;
 use iroh::{Endpoint, RelayMap, RelayMode, SecretKey};
 use iroh_mdns_address_lookup::MdnsAddressLookup;
-use iroh_tickets::endpoint::EndpointTicket;
 use tokio::sync::Notify;
 use tracing::info;
 use url::Url;
@@ -69,19 +68,6 @@ fn read_key(key_path: &Path) -> anyhow::Result<SecretKey> {
     })?;
     set_private_permissions(key_path)?;
     Ok(SecretKey::from_bytes(&bytes))
-}
-
-/// Save the endpoint ticket in a stable location for client onboarding.
-pub fn save_endpoint_ticket(config: &Config, endpoint: &Endpoint) -> anyhow::Result<()> {
-    std::fs::create_dir_all(&config.keys_dir)
-        .with_context(|| format!("create keys directory {}", config.keys_dir.display()))?;
-
-    let ticket_path = config.keys_dir.join("endpoint_ticket.txt");
-    let ticket = EndpointTicket::new(endpoint.addr());
-    std::fs::write(&ticket_path, ticket.to_string())
-        .with_context(|| format!("write endpoint ticket {}", ticket_path.display()))?;
-    set_private_permissions(&ticket_path)?;
-    Ok(())
 }
 
 fn set_private_permissions(path: &Path) -> anyhow::Result<()> {
@@ -235,22 +221,23 @@ impl RunningEndpoint {
 /// Start the iroh endpoint, auth handler, JSON handler, and blob service.
 pub async fn start(
     config: &Config,
-    db: Option<Database>,
+    db: Database,
     media: MediaStore,
 ) -> anyhow::Result<RunningEndpoint> {
-    let auth =
-        AuthState::load_or_initialize(&config.keys_dir, config.bootstrap_password.as_deref())?;
+    let auth = AuthState::load_or_initialize(
+        db.clone(),
+        &config.keys_dir,
+        config.bootstrap_password.as_deref(),
+    )
+    .await?;
     let key = load_or_create_key(config)?;
     let endpoint = bind_endpoint(config, key, AuthHooks::new(auth.clone())).await?;
     info!("NODE ID: {}", endpoint.id());
 
-    save_endpoint_ticket(config, &endpoint)?;
-    info!("endpoint ticket saved");
-
     let download_notify = Arc::new(Notify::new());
     let handler = JsonHandler::with_download_notify(
         endpoint.clone(),
-        db,
+        Some(db),
         Some(media.clone()),
         download_notify.clone(),
     );
@@ -278,7 +265,7 @@ pub async fn start(
 
 #[cfg(test)]
 mod tests {
-    use super::{load_key, load_or_create_key, save_endpoint_ticket};
+    use super::{load_key, load_or_create_key};
     use crate::auth::{AuthState, BOOTSTRAP_TEST_PASSWORD};
     use crate::auth_handler::AuthHandler;
     use crate::config::Config;
@@ -369,12 +356,7 @@ mod tests {
             .unwrap();
 
         runtime.block_on(async {
-            let auth_dir = tempfile::tempdir().unwrap();
-            let auth = AuthState::load_or_initialize(
-                &auth_dir.path().join("keys"),
-                Some(BOOTSTRAP_TEST_PASSWORD),
-            )
-            .unwrap();
+            let auth = AuthState::test_state(BOOTSTRAP_TEST_PASSWORD).unwrap();
 
             let server_endpoint = Endpoint::builder(presets::Minimal)
                 .relay_mode(RelayMode::Disabled)
@@ -506,35 +488,5 @@ mod tests {
         std::fs::write(config.keys_dir.join("secret_key.bin"), [0u8; 16]).unwrap();
 
         assert!(load_or_create_key(&config).is_err());
-    }
-
-    #[test]
-    fn ticket_is_updated_after_endpoint_bind() {
-        let dir = tempfile::tempdir().unwrap();
-        let config = config(dir.path());
-        std::fs::create_dir_all(&config.keys_dir).unwrap();
-        let ticket_path = config.keys_dir.join("endpoint_ticket.txt");
-        std::fs::write(&ticket_path, "stale").unwrap();
-
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        runtime.block_on(async {
-            let endpoint = Endpoint::builder(presets::Minimal)
-                .relay_mode(RelayMode::Disabled)
-                .bind_addr("127.0.0.1:0".parse::<SocketAddr>().unwrap())
-                .unwrap()
-                .bind()
-                .await
-                .unwrap();
-
-            save_endpoint_ticket(&config, &endpoint).unwrap();
-            endpoint.close().await;
-        });
-
-        let ticket = std::fs::read_to_string(&ticket_path).unwrap();
-        assert_ne!(ticket, "stale");
-        assert!(ticket.starts_with("endpoint"));
     }
 }

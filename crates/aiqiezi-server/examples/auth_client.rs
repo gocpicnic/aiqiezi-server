@@ -11,7 +11,7 @@
 //!
 //! ```text
 //! AIQIEZI_PASSWORD=... AIQIEZI_NEW_PASSWORD=... \
-//!   auth_client --ticket-file ... --data-dir ... flow
+//!   auth_client --server-id <endpoint-id> --data-dir ... flow
 //! ```
 
 use std::path::{Path, PathBuf};
@@ -21,8 +21,7 @@ use aiqiezi_proto::{error_codes, Request, Response, ALPN_AUTH, ALPN_JSON, PROTOC
 use anyhow::{bail, Context};
 use clap::{Parser, Subcommand};
 use iroh::endpoint::presets;
-use iroh::{Endpoint, SecretKey};
-use iroh_tickets::endpoint::EndpointTicket;
+use iroh::{Endpoint, EndpointId, SecretKey};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -34,9 +33,9 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
     about = "Development client for the aiqiezi bootstrap auth protocol"
 )]
 struct Cli {
-    /// Path to the server's endpoint_ticket.txt
+    /// Server EndpointId
     #[arg(long)]
-    ticket_file: PathBuf,
+    server_id: String,
 
     /// Directory for the persistent test client key
     #[arg(long, default_value = "./data/auth-client")]
@@ -78,7 +77,10 @@ async fn run() -> anyhow::Result<()> {
         .bind()
         .await
         .context("bind client endpoint")?;
-    let ticket = read_ticket(&cli.ticket_file)?;
+    let server_id = cli
+        .server_id
+        .parse::<EndpointId>()
+        .context("parse server EndpointId")?;
 
     let result = match cli.command {
         Command::Whoami => {
@@ -87,8 +89,13 @@ async fn run() -> anyhow::Result<()> {
         }
         Command::Login => {
             let password = env_required("AIQIEZI_PASSWORD")?;
-            let response =
-                auth_request(&endpoint, &ticket, "login", json!({"password": password})).await?;
+            let response = auth_request(
+                &endpoint,
+                &server_id,
+                "login",
+                json!({"password": password}),
+            )
+            .await?;
             print_response(&response)?;
             ensure_ok(&response)
         }
@@ -97,7 +104,7 @@ async fn run() -> anyhow::Result<()> {
             let new_password = env_required("AIQIEZI_NEW_PASSWORD")?;
             let response = auth_request(
                 &endpoint,
-                &ticket,
+                &server_id,
                 "change-password",
                 json!({
                     "old_password": old_password,
@@ -109,29 +116,29 @@ async fn run() -> anyhow::Result<()> {
             ensure_ok(&response)
         }
         Command::ServerInfo => {
-            let response = json_request(&endpoint, &ticket, "server-info", json!({})).await?;
+            let response = json_request(&endpoint, &server_id, "server-info", json!({})).await?;
             print_response(&response)?;
             ensure_ok(&response)
         }
         Command::Status => {
-            let response = json_request(&endpoint, &ticket, "status", json!({})).await?;
+            let response = json_request(&endpoint, &server_id, "status", json!({})).await?;
             print_response(&response)?;
             ensure_ok(&response)
         }
-        Command::Flow => flow(&endpoint, &ticket).await,
+        Command::Flow => flow(&endpoint, &server_id).await,
     };
 
     endpoint.close().await;
     result
 }
 
-async fn flow(endpoint: &Endpoint, ticket: &EndpointTicket) -> anyhow::Result<()> {
+async fn flow(endpoint: &Endpoint, server_id: &EndpointId) -> anyhow::Result<()> {
     let bootstrap_password = env_required("AIQIEZI_PASSWORD")?;
     let new_password = env_required("AIQIEZI_NEW_PASSWORD")?;
 
     let login = auth_request(
         endpoint,
-        ticket,
+        server_id,
         "login",
         json!({"password": bootstrap_password}),
     )
@@ -142,7 +149,7 @@ async fn flow(endpoint: &Endpoint, ticket: &EndpointTicket) -> anyhow::Result<()
         Some(error) if error.code == error_codes::PASSWORD_CHANGE_REQUIRED => {
             let changed = auth_request(
                 endpoint,
-                ticket,
+                server_id,
                 "change-password",
                 json!({
                     "old_password": bootstrap_password,
@@ -153,8 +160,13 @@ async fn flow(endpoint: &Endpoint, ticket: &EndpointTicket) -> anyhow::Result<()
             print_response(&changed)?;
             ensure_ok(&changed)?;
 
-            let login =
-                auth_request(endpoint, ticket, "login", json!({"password": new_password})).await?;
+            let login = auth_request(
+                endpoint,
+                server_id,
+                "login",
+                json!({"password": new_password}),
+            )
+            .await?;
             print_response(&login)?;
             ensure_ok(&login)?;
         }
@@ -162,17 +174,9 @@ async fn flow(endpoint: &Endpoint, ticket: &EndpointTicket) -> anyhow::Result<()
         None => {}
     }
 
-    let info = json_request(endpoint, ticket, "server-info", json!({})).await?;
+    let info = json_request(endpoint, server_id, "server-info", json!({})).await?;
     print_response(&info)?;
     ensure_ok(&info)
-}
-
-fn read_ticket(path: &Path) -> anyhow::Result<EndpointTicket> {
-    let raw = std::fs::read_to_string(path)
-        .with_context(|| format!("read endpoint ticket {}", path.display()))?;
-    raw.trim()
-        .parse::<EndpointTicket>()
-        .with_context(|| format!("parse endpoint ticket {}", path.display()))
 }
 
 fn load_or_create_key(data_dir: &Path) -> anyhow::Result<SecretKey> {
@@ -232,30 +236,30 @@ fn env_required(name: &str) -> anyhow::Result<String> {
 
 async fn auth_request(
     endpoint: &Endpoint,
-    ticket: &EndpointTicket,
+    server_id: &EndpointId,
     command: &str,
     params: Value,
 ) -> anyhow::Result<Response> {
-    request(endpoint, ticket, ALPN_AUTH, command, params).await
+    request(endpoint, server_id, ALPN_AUTH, command, params).await
 }
 
 async fn json_request(
     endpoint: &Endpoint,
-    ticket: &EndpointTicket,
+    server_id: &EndpointId,
     command: &str,
     params: Value,
 ) -> anyhow::Result<Response> {
-    request(endpoint, ticket, ALPN_JSON, command, params).await
+    request(endpoint, server_id, ALPN_JSON, command, params).await
 }
 
 async fn request(
     endpoint: &Endpoint,
-    ticket: &EndpointTicket,
+    server_id: &EndpointId,
     alpn: &[u8],
     command: &str,
     params: Value,
 ) -> anyhow::Result<Response> {
-    let remote_addr = ticket.endpoint_addr().clone();
+    let remote_addr = *server_id;
     tokio::time::timeout(REQUEST_TIMEOUT, async move {
         let connection = endpoint
             .connect(remote_addr, alpn)

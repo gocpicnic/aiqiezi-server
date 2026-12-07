@@ -347,7 +347,7 @@ create index clients_enabled_idx on clients(enabled);
 - If the log directory is not writable, warn and continue with stderr only.
 - Record import results, download attempts, authentication events, database
   failures, startup, and shutdown. Never log passwords, password hashes,
-  endpoint tickets, relay tokens, or client secret keys.
+  relay tokens, or client secret keys.
 - The Compose deployment must bind-mount `./logs` at `/data/logs`; otherwise
   file logs disappear when the container is recreated.
 
@@ -409,8 +409,8 @@ create index clients_enabled_idx on clients(enabled);
 - Local control socket permissions must be restrictive; never expose it over TCP or
   iroh.
 - Local control requests use JSON Lines, one request per connection.
-- The daemon owns database and auth-file writes and updates the whitelist
-  cache immediately.
+- The daemon owns database auth writes and updates the whitelist cache
+  immediately.
 - `set-password` is a daemon-owned admin write. The online path uses the local
   control socket; the `--offline` recovery path holds the instance lock.
 - `migrate` and `migrate-status` are one-shot commands outside the daemon and
@@ -449,8 +449,11 @@ create index clients_enabled_idx on clients(enabled);
 - The admin `set-password` path must verify the current password and must never
   log or return password request parameters.
 - Rate-limit failed login attempts per EndpointId.
-- Auth state files live under the keys directory with `0600`; the keys
+- Server auth state lives in PostgreSQL (`server_auth` and `clients`). Only the
+  private server key remains under the keys directory with `0600`; the keys
   directory uses `0700`.
+- On the first startup after upgrade, import a legacy `keys/auth.json` into
+  PostgreSQL and rename it to `auth.json.migrated`; never recreate it.
 - Keep authorization separate from transport encryption.
 - Keep PostgreSQL off the public network.
 - Run the application process as a non-root user; root is allowed only in the
@@ -476,8 +479,8 @@ change-password              # required after the first login
 ```
 
 `aiqiezi-server whoami` is read-only, prints only the persistent server
-EndpointId, and requires an existing server key. It never prints the endpoint
-ticket.
+EndpointId, and requires an existing server key. It never prints private key
+material.
 
 The first `login` with the bootstrap password returns
 `password_change_required` and does not enroll the client. `change-password`
@@ -486,8 +489,9 @@ must-change state, clears the whitelist, and enrolls the caller's EndpointId.
 The caller must use its persistent iroh key; a temporary key would enroll the
 wrong identity. After that, the bootstrap value is ignored.
 
-The whitelist is the permanent authorization store. It is file-backed under
-`keys/` until Phase 3 migrates client state to PostgreSQL.
+The whitelist is the permanent authorization store in the PostgreSQL `clients`
+table. Only enabled rows authorize a connection. `keys/auth.json` is a legacy
+import source and must not be recreated.
 
 Phase 3 adds PostgreSQL-backed client administration over the local control
 socket:
@@ -500,18 +504,21 @@ aiqiezi-server client-enable <endpoint-id>
 aiqiezi-server client-remove <endpoint-id>
 ```
 
-These commands are not implemented yet. Until Phase 3, the whitelist is
-managed by `keys/auth.json` and the enrollment/password flows.
+These commands are not implemented yet. The whitelist is already stored in
+PostgreSQL and is managed by the enrollment/password flows until the
+administration commands are added.
 
 `set-password` changes the password through the running daemon over the local
-local control socket. It verifies the current password, stores a new Argon2id hash,
-and by default clears the whitelist so every client must re-enroll. The
-`--keep-clients` option preserves the whitelist for password-only rotation.
+control socket. It verifies the current password, stores a new Argon2id hash in
+PostgreSQL, and by default clears the `clients` table so every client must
+re-enroll. The `--keep-clients` option preserves the whitelist for password-only
+rotation.
 
-The `--offline` option is a recovery path for terminal users. It requires the
-daemon to be stopped and holds the instance lock. Do not use the offline path
-through `docker compose run` while the daemon is running; the one-off container
-may not see the daemon's runtime lock. Stop the daemon first.
+The `--offline` option is a recovery path for terminal users. It connects to
+PostgreSQL, requires the daemon to be stopped, and holds the instance lock. Do
+not use the offline path through `docker compose run` while the daemon is
+running; the one-off container may not see the daemon's runtime lock. Stop the
+daemon first.
 
 Clients generate and persist their own iroh secret key. They never store the
 server password.

@@ -15,8 +15,7 @@ use aiqiezi_proto::PROTOCOL_VERSION;
 pub fn state_with_dir() -> (LocalState, tempfile::TempDir) {
     let key = iroh::SecretKey::generate();
     let auth_dir = tempfile::tempdir().unwrap();
-    let auth =
-        AuthState::load_or_initialize(auth_dir.path(), Some(BOOTSTRAP_TEST_PASSWORD)).unwrap();
+    let auth = AuthState::test_state(BOOTSTRAP_TEST_PASSWORD).unwrap();
     (
         LocalState {
             endpoint_id: key.public(),

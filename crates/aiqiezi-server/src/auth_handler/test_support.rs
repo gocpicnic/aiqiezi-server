@@ -10,7 +10,7 @@ use iroh::{EndpointId, SecretKey};
 
 pub fn state_with_dir() -> (AuthState, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
-    let state = AuthState::load_or_initialize(dir.path(), Some(BOOTSTRAP_TEST_PASSWORD)).unwrap();
+    let state = AuthState::test_state(BOOTSTRAP_TEST_PASSWORD).unwrap();
     (state, dir)
 }
 

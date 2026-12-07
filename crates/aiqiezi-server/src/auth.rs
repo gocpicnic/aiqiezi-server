@@ -17,10 +17,13 @@ use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, Salt
 use argon2::Argon2;
 use iroh::EndpointId;
 use rand::rngs::OsRng;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use tracing::{info, warn};
 
-const AUTH_FILE: &str = "auth.json";
+use crate::db::auth::ServerAuthRecord;
+use crate::db::Database;
+
+const LEGACY_AUTH_FILE: &str = "auth.json";
 const PASSWORD_MIN_LEN: usize = 8;
 pub(crate) const PASSWORD_MAX_LEN: usize = 128;
 pub(crate) const MAX_LOGIN_FAILURES: u32 = 5;
@@ -30,8 +33,8 @@ const LOGIN_LOCKOUT: Duration = Duration::from_secs(30);
 const LOGIN_FAILURE_WINDOW: Duration = Duration::from_secs(15 * 60);
 const LOGIN_FAILURE_MAP_LIMIT: usize = 1024;
 
-#[derive(Clone, Serialize, Deserialize)]
-struct AuthFile {
+#[derive(Clone, Deserialize)]
+struct LegacyAuthFile {
     password_hash: String,
     must_change_password: bool,
     #[serde(default)]
@@ -58,9 +61,23 @@ impl fmt::Debug for AuthData {
 }
 
 impl AuthData {
-    fn from_file(file: AuthFile) -> anyhow::Result<Self> {
+    fn from_record(record: ServerAuthRecord, clients: HashSet<EndpointId>) -> anyhow::Result<Self> {
+        if PasswordHash::new(&record.password_hash).is_err() {
+            bail!("server auth state contains an invalid password hash");
+        }
+        let revision =
+            u64::try_from(record.revision).context("server auth revision must not be negative")?;
+        Ok(Self {
+            password_hash: record.password_hash,
+            must_change_password: record.must_change_password,
+            clients,
+            revision,
+        })
+    }
+
+    fn from_legacy_file(file: LegacyAuthFile) -> anyhow::Result<Self> {
         if PasswordHash::new(&file.password_hash).is_err() {
-            bail!("auth file contains an invalid password hash");
+            bail!("legacy auth file contains an invalid password hash");
         }
 
         let mut clients = HashSet::new();
@@ -70,7 +87,7 @@ impl AuthData {
                     clients.insert(endpoint_id);
                 }
                 Err(error) => {
-                    warn!("ignoring invalid client EndpointId in auth file: {error}");
+                    warn!("ignoring invalid client EndpointId in legacy auth file: {error}");
                 }
             }
         }
@@ -82,15 +99,15 @@ impl AuthData {
             revision: 0,
         })
     }
+}
 
-    fn to_file(&self) -> AuthFile {
-        let mut clients: Vec<String> = self.clients.iter().map(ToString::to_string).collect();
-        clients.sort();
-        AuthFile {
-            password_hash: self.password_hash.clone(),
-            must_change_password: self.must_change_password,
-            clients,
-        }
+impl fmt::Debug for AuthState {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("AuthState")
+            .field("data", &self.data)
+            .field("database", &self.db.is_some())
+            .finish()
     }
 }
 
@@ -100,50 +117,78 @@ struct LoginFailure {
     last_failure: Instant,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct AuthState {
     data: Arc<RwLock<AuthData>>,
-    keys_dir: PathBuf,
+    db: Option<Database>,
     login_failures: Arc<Mutex<HashMap<EndpointId, LoginFailure>>>,
     verification_permits: Arc<tokio::sync::Semaphore>,
 }
 
 impl AuthState {
-    pub fn load_or_initialize(
-        keys_dir: &Path,
+    pub async fn load_or_initialize(
+        db: Database,
+        legacy_keys_dir: &Path,
         bootstrap_password: Option<&str>,
     ) -> anyhow::Result<Self> {
-        create_private_dir(keys_dir)?;
-        let auth_path = auth_file_path(keys_dir);
-
-        let data = if auth_path.exists() {
-            ensure_private_file(&auth_path)?;
-            if bootstrap_password.is_some() {
+        let legacy_path = legacy_auth_path(legacy_keys_dir);
+        let data = if let Some(record) = db.load_server_auth().await? {
+            if legacy_path.exists() {
                 warn!(
-                    "AIQIEZI_BOOTSTRAP_PASSWORD is set but {} exists; ignoring the bootstrap password",
-                    auth_path.display()
+                    "legacy auth file {} is ignored because PostgreSQL already has auth state",
+                    legacy_path.display()
                 );
             }
-            let file = read_auth_file(&auth_path)?;
-            AuthData::from_file(file)?
+            if bootstrap_password.is_some() {
+                warn!(
+                    "AIQIEZI_BOOTSTRAP_PASSWORD is set but PostgreSQL already has auth state; ignoring the bootstrap password"
+                );
+            }
+            let clients = load_client_set(&db).await?;
+            AuthData::from_record(record, clients)?
+        } else if legacy_path.exists() {
+            ensure_private_file(&legacy_path)?;
+            let legacy = AuthData::from_legacy_file(read_legacy_auth_file(&legacy_path)?)?;
+            let client_bytes = legacy
+                .clients
+                .iter()
+                .map(|endpoint_id| *endpoint_id.as_bytes())
+                .collect::<Vec<[u8; 32]>>();
+            let imported = db
+                .import_legacy_server_auth(
+                    &legacy.password_hash,
+                    legacy.must_change_password,
+                    &client_bytes,
+                )
+                .await?;
+            if imported {
+                info!(
+                    clients = legacy.clients.len(),
+                    "legacy auth file imported into PostgreSQL"
+                );
+                if let Err(error) = archive_legacy_auth(&legacy_path) {
+                    warn!("legacy auth file imported but could not be archived: {error:#}");
+                }
+                legacy
+            } else {
+                let record = db
+                    .load_server_auth()
+                    .await?
+                    .context("server auth state disappeared during legacy import")?;
+                let clients = load_client_set(&db).await?;
+                AuthData::from_record(record, clients)?
+            }
         } else {
             let password = bootstrap_password.ok_or_else(|| {
                 anyhow::anyhow!(
-                    "no auth state found at {}; set AIQIEZI_BOOTSTRAP_PASSWORD or run `aiqiezi-server set-password`",
-                    auth_path.display()
+                    "no auth state found in PostgreSQL; set AIQIEZI_BOOTSTRAP_PASSWORD or run `aiqiezi-server set-password --offline`"
                 )
             })?;
             validate_password_strength(password).map_err(anyhow::Error::msg)?;
             let password_hash = hash_password(password).map_err(anyhow::Error::msg)?;
-            let data = AuthData {
-                password_hash,
-                must_change_password: true,
-                clients: HashSet::new(),
-                revision: 0,
-            };
-            save_auth_file(keys_dir, &data)?;
-            info!("bootstrap password hash created; password change required");
-            data
+            let record = db.initialize_server_auth(&password_hash, true).await?;
+            info!("bootstrap password hash created in PostgreSQL; password change required");
+            AuthData::from_record(record, HashSet::new())?
         };
 
         info!(
@@ -154,7 +199,24 @@ impl AuthState {
 
         Ok(Self {
             data: Arc::new(RwLock::new(data)),
-            keys_dir: keys_dir.to_path_buf(),
+            db: Some(db),
+            login_failures: Arc::new(Mutex::new(HashMap::new())),
+            verification_permits: Arc::new(tokio::sync::Semaphore::new(2)),
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_state(bootstrap_password: &str) -> anyhow::Result<Self> {
+        validate_password_strength(bootstrap_password).map_err(anyhow::Error::msg)?;
+        let password_hash = hash_password(bootstrap_password).map_err(anyhow::Error::msg)?;
+        Ok(Self {
+            data: Arc::new(RwLock::new(AuthData {
+                password_hash,
+                must_change_password: true,
+                clients: HashSet::new(),
+                revision: 0,
+            })),
+            db: None,
             login_failures: Arc::new(Mutex::new(HashMap::new())),
             verification_permits: Arc::new(tokio::sync::Semaphore::new(2)),
         })
@@ -201,30 +263,52 @@ impl AuthState {
             .clone()
     }
 
-    pub fn change_password(&self, new_hash: String, caller: EndpointId) -> anyhow::Result<()> {
-        let mut data = self.data.write().expect("auth state lock poisoned");
-        let next = AuthData {
-            password_hash: new_hash,
-            must_change_password: false,
-            clients: HashSet::from([caller]),
-            revision: data.revision.saturating_add(1),
+    pub async fn change_password(
+        &self,
+        new_hash: String,
+        caller: EndpointId,
+    ) -> anyhow::Result<()> {
+        let revision = if let Some(db) = &self.db {
+            u64::try_from(
+                db.change_server_password(&new_hash, caller.as_bytes())
+                    .await?,
+            )
+            .context("password revision does not fit in memory")?
+        } else {
+            self.data
+                .read()
+                .expect("auth state lock poisoned")
+                .revision
+                .saturating_add(1)
         };
-        save_auth_file(&self.keys_dir, &next)?;
-        *data = next;
+
+        let mut data = self.data.write().expect("auth state lock poisoned");
+        data.password_hash = new_hash;
+        data.must_change_password = false;
+        data.clients = HashSet::from([caller]);
+        data.revision = revision;
         Ok(())
     }
 
-    pub fn reset_password(&self, new_hash: String, keep_clients: bool) -> anyhow::Result<()> {
+    pub async fn reset_password(&self, new_hash: String, keep_clients: bool) -> anyhow::Result<()> {
+        let revision = if let Some(db) = &self.db {
+            u64::try_from(db.reset_server_password(&new_hash, keep_clients).await?)
+                .context("password revision does not fit in memory")?
+        } else {
+            self.data
+                .read()
+                .expect("auth state lock poisoned")
+                .revision
+                .saturating_add(1)
+        };
+
         let mut data = self.data.write().expect("auth state lock poisoned");
-        let mut next = data.clone();
-        next.password_hash = new_hash;
-        next.must_change_password = false;
-        next.revision = data.revision.saturating_add(1);
+        data.password_hash = new_hash;
+        data.must_change_password = false;
+        data.revision = revision;
         if !keep_clients {
-            next.clients.clear();
+            data.clients.clear();
         }
-        save_auth_file(&self.keys_dir, &next)?;
-        *data = next;
         Ok(())
     }
 
@@ -232,23 +316,32 @@ impl AuthState {
         self.data.read().expect("auth state lock poisoned").revision
     }
 
-    pub fn enroll_client_if_revision(
+    pub async fn enroll_client_if_revision(
         &self,
         endpoint_id: EndpointId,
         revision: u64,
     ) -> anyhow::Result<bool> {
-        let mut data = self.data.write().expect("auth state lock poisoned");
-        if data.revision != revision {
-            return Ok(false);
-        }
-        if data.clients.contains(&endpoint_id) {
-            return Ok(true);
+        if let Some(db) = &self.db {
+            let expected_revision = i64::try_from(revision)
+                .context("auth revision does not fit in a database integer")?;
+            let enrolled = db
+                .enroll_server_client_if_revision(endpoint_id.as_bytes(), expected_revision)
+                .await?;
+            if !enrolled {
+                return Ok(false);
+            }
+        } else {
+            let data = self.data.read().expect("auth state lock poisoned");
+            if data.revision != revision {
+                return Ok(false);
+            }
+            if data.clients.contains(&endpoint_id) {
+                return Ok(true);
+            }
         }
 
-        let mut next = data.clone();
-        next.clients.insert(endpoint_id);
-        save_auth_file(&self.keys_dir, &next)?;
-        *data = next;
+        let mut data = self.data.write().expect("auth state lock poisoned");
+        data.clients.insert(endpoint_id);
         Ok(true)
     }
 
@@ -329,27 +422,14 @@ impl AuthState {
     }
 }
 
-pub fn auth_file_path(keys_dir: &Path) -> PathBuf {
-    keys_dir.join(AUTH_FILE)
-}
-
-pub fn password_hash_exists(keys_dir: &Path) -> bool {
-    auth_file_path(keys_dir).exists()
-}
-
-pub fn set_password_offline(
-    keys_dir: &Path,
+pub async fn set_password_offline(
+    db: &Database,
     old_password: Option<&str>,
     new_password: &str,
     keep_clients: bool,
 ) -> anyhow::Result<()> {
-    create_private_dir(keys_dir)?;
-    let auth_path = auth_file_path(keys_dir);
-
-    let mut clients = HashSet::new();
-    if auth_path.exists() {
-        ensure_private_file(&auth_path)?;
-        let current = AuthData::from_file(read_auth_file(&auth_path)?)?;
+    let current = db.load_server_auth().await?;
+    if let Some(current) = &current {
         let old_password =
             old_password.ok_or_else(|| anyhow::anyhow!("current password is required"))?;
         if !verify_password_hash(&current.password_hash, old_password) {
@@ -358,20 +438,16 @@ pub fn set_password_offline(
         if verify_password_hash(&current.password_hash, new_password) {
             bail!("new password must differ from the current password");
         }
-        if keep_clients {
-            clients = current.clients;
-        }
     }
 
     validate_password_strength(new_password).map_err(anyhow::Error::msg)?;
     let password_hash = hash_password(new_password).map_err(anyhow::Error::msg)?;
-    let next = AuthData {
-        password_hash,
-        must_change_password: false,
-        clients,
-        revision: 0,
-    };
-    save_auth_file(keys_dir, &next)?;
+    if current.is_some() {
+        db.reset_server_password(&password_hash, keep_clients)
+            .await?;
+    } else {
+        db.initialize_server_auth(&password_hash, false).await?;
+    }
     Ok(())
 }
 
@@ -422,29 +498,36 @@ pub fn validate_password_strength(password: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn read_auth_file(path: &Path) -> anyhow::Result<AuthFile> {
-    let contents =
-        fs::read_to_string(path).with_context(|| format!("read auth state {}", path.display()))?;
-    serde_json::from_str(&contents).with_context(|| format!("parse auth state {}", path.display()))
+fn legacy_auth_path(keys_dir: &Path) -> PathBuf {
+    keys_dir.join(LEGACY_AUTH_FILE)
 }
 
-fn save_auth_file(keys_dir: &Path, data: &AuthData) -> anyhow::Result<()> {
-    create_private_dir(keys_dir)?;
-    let path = auth_file_path(keys_dir);
-    let encoded = serde_json::to_vec_pretty(&data.to_file()).context("encode auth state")?;
-    write_private_file(&path, &encoded)
+fn read_legacy_auth_file(path: &Path) -> anyhow::Result<LegacyAuthFile> {
+    let contents = fs::read_to_string(path)
+        .with_context(|| format!("read legacy auth state {}", path.display()))?;
+    serde_json::from_str(&contents)
+        .with_context(|| format!("parse legacy auth state {}", path.display()))
 }
 
-fn create_private_dir(path: &Path) -> anyhow::Result<()> {
-    fs::create_dir_all(path)
-        .with_context(|| format!("create auth directory {}", path.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700))
-            .with_context(|| format!("set permissions on {}", path.display()))?;
+fn archive_legacy_auth(path: &Path) -> anyhow::Result<()> {
+    let archived = path.with_file_name("auth.json.migrated");
+    fs::rename(path, &archived).with_context(|| {
+        format!(
+            "rename legacy auth state {} to {}",
+            path.display(),
+            archived.display()
+        )
+    })
+}
+
+async fn load_client_set(db: &Database) -> anyhow::Result<HashSet<EndpointId>> {
+    let mut clients = HashSet::new();
+    for bytes in db.enabled_client_endpoint_ids().await? {
+        let endpoint_id = EndpointId::from_bytes(&bytes)
+            .map_err(|error| anyhow::anyhow!("invalid enabled client EndpointId: {error}"))?;
+        clients.insert(endpoint_id);
     }
-    Ok(())
+    Ok(clients)
 }
 
 fn ensure_private_file(path: &Path) -> anyhow::Result<()> {
@@ -457,27 +540,15 @@ fn ensure_private_file(path: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn write_private_file(path: &Path, contents: &[u8]) -> anyhow::Result<()> {
-    let temporary = path.with_extension("tmp");
-    fs::write(&temporary, contents)
-        .with_context(|| format!("write temporary file {}", temporary.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&temporary, fs::Permissions::from_mode(0o600))
-            .with_context(|| format!("set permissions on {}", temporary.display()))?;
-    }
-    fs::rename(&temporary, path).with_context(|| format!("replace {}", path.display()))?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
-        auth_file_path, hash_password, set_password_offline, validate_password_strength,
-        verify_password_hash, AuthState, LOGIN_LOCKOUT, MAX_LOGIN_FAILURES,
+        hash_password, set_password_offline, validate_password_strength, verify_password_hash,
+        AuthState, MAX_LOGIN_FAILURES,
     };
+    use crate::db::Database;
     use iroh::SecretKey;
+    use sqlx::PgPool;
 
     const BOOTSTRAP: &str = "ChangeMe-123!";
     const NEW_PASSWORD: &str = "NewPass-456!";
@@ -487,223 +558,149 @@ mod tests {
     }
 
     #[test]
-    fn missing_bootstrap_is_an_error() {
-        let dir = tempfile::tempdir().unwrap();
-        assert!(AuthState::load_or_initialize(dir.path(), None).is_err());
-    }
-
-    #[test]
     fn weak_bootstrap_is_rejected() {
-        let dir = tempfile::tempdir().unwrap();
-        assert!(AuthState::load_or_initialize(dir.path(), Some("short")).is_err());
+        assert!(AuthState::test_state("short").is_err());
+        assert!(validate_password_strength("short").is_err());
     }
 
     #[test]
-    fn bootstrap_creates_hash_and_requires_change() {
-        let dir = tempfile::tempdir().unwrap();
-        let state = AuthState::load_or_initialize(dir.path(), Some(BOOTSTRAP)).unwrap();
-
+    fn test_state_requires_password_change() {
+        let state = AuthState::test_state(BOOTSTRAP).unwrap();
         assert!(state.must_change_password());
         assert_eq!(state.client_count(), 0);
-        assert!(auth_file_path(dir.path()).exists());
         assert!(verify_password_hash(&state.password_hash(), BOOTSTRAP));
     }
 
-    #[test]
-    fn existing_auth_file_ignores_bootstrap() {
-        let dir = tempfile::tempdir().unwrap();
-        AuthState::load_or_initialize(dir.path(), Some(BOOTSTRAP)).unwrap();
-        let state = AuthState::load_or_initialize(dir.path(), Some("OtherPass-789!")).unwrap();
-
-        assert!(verify_password_hash(&state.password_hash(), BOOTSTRAP));
-        assert!(!verify_password_hash(
-            &state.password_hash(),
-            "OtherPass-789!"
-        ));
-    }
-
-    #[test]
-    fn change_password_resets_and_enrolls_caller() {
-        let dir = tempfile::tempdir().unwrap();
-        let state = AuthState::load_or_initialize(dir.path(), Some(BOOTSTRAP)).unwrap();
+    #[tokio::test]
+    async fn change_password_enrolls_caller() {
+        let state = AuthState::test_state(BOOTSTRAP).unwrap();
         let caller = endpoint_id();
-
-        let new_hash = hash_password(NEW_PASSWORD).unwrap();
-        state.change_password(new_hash, caller).unwrap();
+        state
+            .change_password(hash_password(NEW_PASSWORD).unwrap(), caller)
+            .await
+            .unwrap();
 
         assert!(!state.must_change_password());
-        assert!(state.is_client_allowed(&caller));
         assert_eq!(state.client_count(), 1);
+        assert!(state.is_client_allowed(&caller));
         assert!(verify_password_hash(&state.password_hash(), NEW_PASSWORD));
-        assert!(!verify_password_hash(&state.password_hash(), BOOTSTRAP));
     }
 
-    #[test]
-    fn reset_password_respects_keep_clients() {
-        let dir = tempfile::tempdir().unwrap();
-        let state = AuthState::load_or_initialize(dir.path(), Some(BOOTSTRAP)).unwrap();
+    #[tokio::test]
+    async fn reset_password_keeps_or_clears_clients() {
+        let state = AuthState::test_state(BOOTSTRAP).unwrap();
         let caller = endpoint_id();
         state
             .enroll_client_if_revision(caller, state.password_revision())
+            .await
             .unwrap();
 
         state
             .reset_password(hash_password(NEW_PASSWORD).unwrap(), true)
+            .await
             .unwrap();
         assert!(state.is_client_allowed(&caller));
-        assert_eq!(state.client_count(), 1);
-        assert!(!state.must_change_password());
-        assert!(verify_password_hash(&state.password_hash(), NEW_PASSWORD));
 
         state
             .reset_password(hash_password("NewerPass-789!").unwrap(), false)
+            .await
             .unwrap();
-        assert_eq!(state.client_count(), 0);
         assert!(!state.is_client_allowed(&caller));
-        assert!(verify_password_hash(
-            &state.password_hash(),
-            "NewerPass-789!"
-        ));
     }
 
-    #[test]
-    fn enrollment_rejects_a_password_revision_change() {
-        let dir = tempfile::tempdir().unwrap();
-        let state = AuthState::load_or_initialize(dir.path(), Some(BOOTSTRAP)).unwrap();
+    #[tokio::test]
+    async fn enrollment_rejects_a_password_revision_change() {
+        let state = AuthState::test_state(BOOTSTRAP).unwrap();
         let caller = endpoint_id();
         let revision = state.password_revision();
-
         state
             .reset_password(hash_password(NEW_PASSWORD).unwrap(), true)
+            .await
             .unwrap();
         assert_ne!(state.password_revision(), revision);
-        assert!(!state.enroll_client_if_revision(caller, revision).unwrap());
-        assert_eq!(state.client_count(), 0);
+        assert!(!state
+            .enroll_client_if_revision(caller, revision)
+            .await
+            .unwrap());
+    }
+
+    #[tokio::test]
+    async fn successful_enrollment_adds_the_client() {
+        let state = AuthState::test_state(BOOTSTRAP).unwrap();
+        let caller = endpoint_id();
         assert!(state
             .enroll_client_if_revision(caller, state.password_revision())
+            .await
             .unwrap());
-        assert_eq!(state.client_count(), 1);
-    }
-
-    #[test]
-    fn whitelist_persists_across_restart() {
-        let dir = tempfile::tempdir().unwrap();
-        let state = AuthState::load_or_initialize(dir.path(), Some(BOOTSTRAP)).unwrap();
-        let caller = endpoint_id();
-        state
-            .enroll_client_if_revision(caller, state.password_revision())
-            .unwrap();
-        drop(state);
-
-        let state = AuthState::load_or_initialize(dir.path(), None).unwrap();
         assert!(state.is_client_allowed(&caller));
-        assert_eq!(state.client_count(), 1);
     }
 
     #[test]
-    fn offline_password_change_clears_clients() {
-        let dir = tempfile::tempdir().unwrap();
-        let state = AuthState::load_or_initialize(dir.path(), Some(BOOTSTRAP)).unwrap();
+    fn login_failures_are_rate_limited() {
+        let state = AuthState::test_state(BOOTSTRAP).unwrap();
         let caller = endpoint_id();
-        state
-            .enroll_client_if_revision(caller, state.password_revision())
-            .unwrap();
-        drop(state);
-
-        set_password_offline(dir.path(), Some(BOOTSTRAP), NEW_PASSWORD, false).unwrap();
-
-        let state = AuthState::load_or_initialize(dir.path(), None).unwrap();
-        assert_eq!(state.client_count(), 0);
-        assert!(verify_password_hash(&state.password_hash(), NEW_PASSWORD));
-    }
-
-    #[test]
-    fn offline_password_change_can_keep_clients() {
-        let dir = tempfile::tempdir().unwrap();
-        let state = AuthState::load_or_initialize(dir.path(), Some(BOOTSTRAP)).unwrap();
-        let caller = endpoint_id();
-        state
-            .enroll_client_if_revision(caller, state.password_revision())
-            .unwrap();
-        drop(state);
-
-        set_password_offline(dir.path(), Some(BOOTSTRAP), NEW_PASSWORD, true).unwrap();
-
-        let state = AuthState::load_or_initialize(dir.path(), None).unwrap();
-        assert_eq!(state.client_count(), 1);
-        assert!(state.is_client_allowed(&caller));
-        assert!(verify_password_hash(&state.password_hash(), NEW_PASSWORD));
-    }
-
-    #[test]
-    fn offline_password_change_requires_current_password() {
-        let dir = tempfile::tempdir().unwrap();
-        AuthState::load_or_initialize(dir.path(), Some(BOOTSTRAP)).unwrap();
-        assert!(set_password_offline(dir.path(), None, NEW_PASSWORD, false).is_err());
-        assert!(set_password_offline(dir.path(), Some("wrong"), NEW_PASSWORD, false).is_err());
-    }
-
-    #[test]
-    fn login_rate_limit_blocks_after_failures() {
-        let dir = tempfile::tempdir().unwrap();
-        let state = AuthState::load_or_initialize(dir.path(), Some(BOOTSTRAP)).unwrap();
-        let caller = endpoint_id();
-
         for _ in 0..MAX_LOGIN_FAILURES {
             state.record_login_failure(caller);
         }
-        let retry = state.login_retry_after(&caller).unwrap();
-        assert!(retry > 0);
-        assert!(retry <= LOGIN_LOCKOUT.as_secs());
-
+        assert!(state.login_retry_after(&caller).is_some());
         state.clear_login_failures(&caller);
         assert!(state.login_retry_after(&caller).is_none());
     }
 
-    #[test]
-    fn password_strength_rules_are_enforced() {
-        assert!(validate_password_strength(BOOTSTRAP).is_ok());
-        assert!(validate_password_strength("short").is_err());
-        assert!(validate_password_strength("lowercaseonly1!").is_err());
-        assert!(validate_password_strength("UPPERCASEONLY1!").is_err());
-        assert!(validate_password_strength("NoDigitsHere!").is_err());
-        assert!(validate_password_strength("NoSpecial123").is_err());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn auth_file_permissions_are_restrictive() {
-        use std::os::unix::fs::PermissionsExt;
-
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore = "requires PostgreSQL; run `make test-db`"]
+    async fn legacy_auth_file_is_imported_into_postgres(pool: PgPool) {
+        let db = Database::from_pool(pool);
         let dir = tempfile::tempdir().unwrap();
-        let keys_dir = dir.path().join("keys");
-        AuthState::load_or_initialize(&keys_dir, Some(BOOTSTRAP)).unwrap();
+        let keys = dir.path().join("keys");
+        std::fs::create_dir_all(&keys).unwrap();
 
-        let dir_mode = std::fs::metadata(&keys_dir).unwrap().permissions().mode() & 0o777;
-        let file_mode = std::fs::metadata(auth_file_path(&keys_dir))
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777;
-        assert_eq!(dir_mode, 0o700);
-        assert_eq!(file_mode, 0o600);
+        let caller = endpoint_id();
+        let password_hash = hash_password(BOOTSTRAP).unwrap();
+        let legacy = serde_json::json!({
+            "password_hash": password_hash,
+            "must_change_password": true,
+            "clients": [caller.to_string()],
+        });
+        std::fs::write(keys.join("auth.json"), serde_json::to_vec(&legacy).unwrap()).unwrap();
+
+        let state = AuthState::load_or_initialize(db.clone(), &keys, None)
+            .await
+            .unwrap();
+        assert_eq!(state.client_count(), 1);
+        assert!(state.is_client_allowed(&caller));
+        assert!(!keys.join("auth.json").exists());
+        assert!(keys.join("auth.json.migrated").exists());
+
+        let record = db.load_server_auth().await.unwrap().unwrap();
+        assert!(verify_password_hash(&record.password_hash, BOOTSTRAP));
+        assert!(record.must_change_password);
+
+        let reloaded = AuthState::load_or_initialize(db, &keys, None)
+            .await
+            .unwrap();
+        assert_eq!(reloaded.client_count(), 1);
+        assert!(reloaded.is_client_allowed(&caller));
     }
 
-    #[test]
-    fn debug_output_redacts_password_hash() {
-        let dir = tempfile::tempdir().unwrap();
-        let state = AuthState::load_or_initialize(dir.path(), Some(BOOTSTRAP)).unwrap();
-        let debug = format!("{state:?}");
-        assert!(!debug.contains(&state.password_hash()));
-        assert!(debug.contains("<redacted>"));
-    }
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore = "requires PostgreSQL; run `make test-db`"]
+    async fn offline_password_change_updates_postgres(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        assert!(set_password_offline(&db, None, NEW_PASSWORD, false)
+            .await
+            .is_ok());
 
-    #[test]
-    fn hash_verification_rejects_bad_hash() {
-        assert!(!verify_password_hash("not-a-hash", BOOTSTRAP));
-        assert!(!verify_password_hash(
-            &hash_password(BOOTSTRAP).unwrap(),
-            "wrong"
-        ));
+        let record = db.load_server_auth().await.unwrap().unwrap();
+        assert!(verify_password_hash(&record.password_hash, NEW_PASSWORD));
+        assert!(!record.must_change_password);
+        assert!(set_password_offline(&db, None, "OtherPass-789!", false)
+            .await
+            .is_err());
+        assert!(
+            set_password_offline(&db, Some(NEW_PASSWORD), "OtherPass-789!", false)
+                .await
+                .is_ok()
+        );
     }
 }

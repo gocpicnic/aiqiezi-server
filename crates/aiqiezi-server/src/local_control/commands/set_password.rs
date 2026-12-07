@@ -87,7 +87,7 @@ pub(super) async fn handle(
         }
     };
 
-    if let Err(error) = state.auth.reset_password(new_hash, keep_clients) {
+    if let Err(error) = state.auth.reset_password(new_hash, keep_clients).await {
         return Response::error(
             request_id,
             error_codes::INTERNAL,
@@ -141,6 +141,7 @@ mod tests {
         state
             .auth
             .enroll_client_if_revision(client, state.auth.password_revision())
+            .await
             .unwrap();
         assert_eq!(state.auth.client_count(), 1);
 
@@ -183,6 +184,7 @@ mod tests {
         state
             .auth
             .enroll_client_if_revision(client, state.auth.password_revision())
+            .await
             .unwrap();
 
         let response = handle(

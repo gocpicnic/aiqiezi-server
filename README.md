@@ -90,8 +90,8 @@ the server filesystem directly.
 
 ## Main components
 
-- **PostgreSQL**: assets, folders/VFS nodes, tags, search indexes, and the
-  Phase 3 client whitelist.
+- **PostgreSQL**: assets, folders/VFS nodes, tags, search indexes, server
+  auth state, and the client whitelist.
 - **Media storage**: photos and videos in an iroh-blobs content-addressed
   `FsStore`.
 - **iroh JSON**: client control and metadata commands.
@@ -157,11 +157,11 @@ aiqiezi-server client-disable <endpoint-id>
 aiqiezi-server client-remove <endpoint-id>
 ```
 
-These commands are not implemented yet. Until Phase 3, the whitelist is
-file-backed under `keys/auth.json`. Individual revocation is not available;
-running `set-password` without `--keep-clients` clears the whitelist and
-requires every client to re-enroll. The whitelist is enforced at the iroh
-connection layer and protects both JSON and blob access.
+These commands are not implemented yet. The whitelist is stored in the
+PostgreSQL `clients` table. Individual revocation is not available through
+commands yet; running `set-password` without `--keep-clients` clears the
+whitelist and requires every client to re-enroll. The whitelist is enforced at
+the iroh connection layer and protects both JSON and blob access.
 
 Initial blob access is a trusted-whitelist model: any whitelisted client may
 fetch any blob if it knows the content hash. Per-asset ACLs are deferred until
@@ -250,9 +250,8 @@ The authenticated JSON command `server-check` returns the same aggregate
 diagnostics without hash lists or filesystem paths. It accepts
 `{"deep": true}`. The CLI wrapper is planned for the next client milestone.
 
-The client whitelist remains file-backed until Phase 3; the `client-add`,
-`client-list`, `client-disable`, `client-enable`, and `client-remove` commands
-are deferred until then.
+The client whitelist is stored in PostgreSQL. The `client-add`, `client-list`,
+`client-disable`, `client-enable`, and `client-remove` commands are deferred.
 
 The daemon owns all writes. Client whitelist changes take effect for subsequent
 connections without restarting the daemon.
@@ -265,8 +264,8 @@ Change the password without stopping the daemon:
 docker compose exec -it aiqiezi-server aiqiezi-server set-password
 ```
 
-The command sends the change to the running daemon over the local control socket. It
-verifies the current password and updates `keys/auth.json` immediately. By
+The command sends the change to the running daemon over the local control
+socket. It verifies the current password and updates PostgreSQL immediately. By
 default all enrolled clients are cleared and must authenticate again with the
 new password. To keep existing enrolled clients authorized:
 
@@ -457,7 +456,7 @@ Production data lives outside the repository, beside the deployed
 ├── postgres/           # PostgreSQL data directory
 ├── media/
 ├── keys/
-│   └── auth.json       # Argon2id hash + temporary client whitelist
+│   └── secret_key.bin  # server identity; auth state is in PostgreSQL
 ├── config/
 ├── backups/
 └── logs/
@@ -469,8 +468,14 @@ regardless of the deployment path. `/mnt/data/aiqiezi-server` is the example
 used by the manual deployment. Create `./logs` before starting the server so
 the bind mount has the expected owner and permissions.
 
-PostgreSQL stores metadata only. Back up PostgreSQL and `keys/auth.json`
+PostgreSQL stores metadata only. Back up PostgreSQL and `keys/secret_key.bin`
 together; media bytes remain in the content-addressed media tree.
+
+On the first startup after upgrading from file-backed auth,
+`keys/auth.json` is imported into PostgreSQL and renamed to
+`auth.json.migrated`. Back up both the database and the old auth file before
+the upgrade. A rollback requires restoring the database backup and renaming
+the file back before starting the old image.
 
 Runtime-only files:
 
@@ -482,10 +487,9 @@ Runtime-only files:
 For local development, set `AIQIEZI_RUNTIME_DIR=./data/run` or let the
 Makefile use that fallback.
 
-The iroh secret key and `keys/auth.json` must be backed up. Losing the key
-changes the backend EndpointId and requires every client to be reconfigured.
-Losing `auth.json` forces a bootstrap-password reset and clears the client
-whitelist.
+The iroh secret key must be backed up. Losing it changes the backend EndpointId
+and requires every client to be reconfigured. Auth state lives in PostgreSQL;
+restore the database backup or use a bootstrap-password reset if it is lost.
 
 ## Development
 
@@ -525,7 +529,7 @@ the binary. Check it with:
 
 ```bash
 make version
-# aiqiezi-server 0.10.7 (build 20261207064916)
+# aiqiezi-server 0.11.0 (build <YYYYMMDDHHMMSS>)
 ```
 
 Run the daemon manually:
@@ -538,10 +542,8 @@ AIQIEZI_RUNTIME_DIR='./data/run' \
 ```
 
 The Makefile does the same and falls back to `./data/run` when
-`AIQIEZI_RUNTIME_DIR` is unset. On first start the server creates
-`keys/secret_key.bin`, writes `keys/endpoint_ticket.txt`, and stores the
-bootstrap password hash and must-change state in `keys/auth.json` under
-`AIQIEZI_DATA_DIR`. The server connects to PostgreSQL and refuses to start
+`AIQIEZI_RUNTIME_DIR` is unset. On first start the server creates `keys/secret_key.bin` and stores the
+bootstrap password hash and must-change state in PostgreSQL. The server connects to PostgreSQL and refuses to start
 until migrations are current; run `make db-migrate` first.
 
 Before the client CLI exists, the development example can exercise the auth
@@ -550,7 +552,7 @@ protocol against a running server:
 ```bash
 AIQIEZI_PASSWORD='...' AIQIEZI_NEW_PASSWORD='...' \
   cargo run -p aiqiezi-server --example auth_client -- \
-  --ticket-file ./data/keys/endpoint_ticket.txt \
+  --server-id <server-endpoint-id> \
   --data-dir ./data/auth-client flow
 ```
 
@@ -566,8 +568,8 @@ The build reads the manual semantic version from Cargo metadata and adds the
 UTC build timestamp, for example:
 
 ```text
-ghcr.io/gocpicnic/aiqiezi-server:v0.10.7
-ghcr.io/gocpicnic/aiqiezi-server:v0.10.7-20261207064916
+ghcr.io/gocpicnic/aiqiezi-server:v0.11.0
+ghcr.io/gocpicnic/aiqiezi-server:v0.11.0-<YYYYMMDDHHMMSS>
 ```
 
 The build also tags the same image as:
@@ -656,7 +658,7 @@ directories.
 Phase 1, Phase 1B, bootstrap authentication, and the Phase 2 PostgreSQL
 foundation are implemented:
 
-- persistent EndpointId key and endpoint ticket
+- persistent EndpointId key
 - relay, DNS, and optional bind-address configuration
 - SIGINT/SIGTERM shutdown with router and endpoint cleanup
 - versioned JSON protocol envelopes in `aiqiezi-proto`
@@ -688,10 +690,10 @@ foundation are implemented:
 - in-process transport, import, media-download, and lock/local control tests
 
 The remaining domains are tags/albums, metadata search indexes, asset read
-APIs, and the Phase 3 client whitelist. Thumbnails and media property extraction
-are client-side; the server does not run media jobs. Client authorization is
-currently file-backed and bootstrap-enrolled. Next phase: the remaining
-Phase 2.4 domain tables and Phase 3 whitelist authorization.
+APIs, and Phase 3 client administration. Thumbnails and media property
+extraction are client-side; the server does not run media jobs. Client
+authorization is PostgreSQL-backed and bootstrap-enrolled. Next phase: the
+remaining Phase 2.4 domain tables and Phase 3 administration commands.
 
 ## Documentation
 

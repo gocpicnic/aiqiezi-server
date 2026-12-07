@@ -42,7 +42,7 @@ pub async fn run(config: &Config) -> anyhow::Result<()> {
     info!(media_dir = %config.media_dir.display(), "media store loaded");
 
     let shutdown = Shutdown::new();
-    let running_endpoint = match endpoint::start(config, Some(db.clone()), media.clone()).await {
+    let running_endpoint = match endpoint::start(config, db.clone(), media.clone()).await {
         Ok(endpoint) => endpoint,
         Err(error) => {
             media.shutdown().await;

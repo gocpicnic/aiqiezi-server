@@ -71,7 +71,7 @@ dependencies = [
 
 [[package]]
 name = "aiqiezi-server"
-version = "0.10.7"
+version = "0.11.0"
 dependencies = [
  "aiqiezi-proto",
  "anyhow",
@@ -81,7 +81,6 @@ dependencies = [
  "iroh",
  "iroh-blobs",
  "iroh-mdns-address-lookup",
- "iroh-tickets",
  "n0-future",
  "rand 0.8.8",
  "rpassword",

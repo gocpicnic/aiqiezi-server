@@ -26,11 +26,11 @@ the Cargo package version plus a `YYYYMMDDHHMMSS` UTC build timestamp. CI image
 publishing is still deferred.
 
 Deferred: remaining Phase 2.4 tables (`meta_entries`, `asset_search`,
-`upload_sessions`, `asset_properties`), metadata/search/read APIs, and the
-Phase 3 PostgreSQL whitelist. Thumbnails and media property extraction are
+`upload_sessions`, `asset_properties`), metadata/search/read APIs, and Phase 3
+client administration commands. Thumbnails and media property extraction are
 client-side.
 
-Next: remaining Phase 2.4 tables and Phase 3 whitelist authorization.
+Next: remaining Phase 2.4 tables and Phase 3 administration commands.
 
 ## Purpose
 
@@ -81,7 +81,7 @@ Server platform:    linux/amd64 only
 Docker Desktop:     unsupported on macOS and Windows
 Auth transport:     /aiqiezi-auth/1
 Auth bootstrap:     AIQIEZI_BOOTSTRAP_PASSWORD, first startup only
-Auth storage:       Argon2id hash + temporary file whitelist under keys/
+Auth storage:       Argon2id hash + client whitelist in PostgreSQL
 ```
 
 ## Working rules
@@ -250,14 +250,13 @@ For `main`:
 Implement:
 
 - load or create `keys/secret_key.bin`;
-- write the endpoint ticket;
-- keep EndpointId stable across restarts.
+- keep EndpointId stable across restarts;
+- do not write an endpoint ticket file.
 
 Tests:
 
 - same key produces the same EndpointId;
-- malformed key is rejected;
-- ticket is updated after endpoint bind.
+- malformed key is rejected.
 
 ### Step 1.2 — Endpoint lifecycle
 
@@ -431,7 +430,7 @@ set-password
 
 `shutdown` triggers the shared shutdown token.
 
-Never return database URLs, relay tokens, or endpoint tickets from `status`.
+Never return database URLs, relay tokens, or private key material from `status`.
 
 ### Step 1B.4 — Startup and shutdown ordering
 
@@ -486,25 +485,30 @@ bootstrap value is ignored.
 
 Implement:
 
-- `keys/auth.json` with the Argon2id hash, must-change flag, and temporary
-  EndpointId whitelist;
-- `0600` file permissions and `0700` directory permissions;
-- atomic replacement so the hash and whitelist are updated together.
+- PostgreSQL `server_auth` row with the Argon2id hash, must-change flag,
+  revision, and timestamps;
+- PostgreSQL `clients` rows for the EndpointId whitelist;
+- transactional password changes, resets, and enrollment;
+- one-time import of a legacy `keys/auth.json` into PostgreSQL, then rename it
+  to `auth.json.migrated`;
+- keep only `keys/secret_key.bin` as protected auth-related key material.
 
 Startup rules:
 
-- if a password hash exists, load it and ignore the bootstrap env value;
-- if no hash exists, require `AIQIEZI_BOOTSTRAP_PASSWORD`;
+- if a PostgreSQL auth row exists, load it and ignore the bootstrap env value;
+- if no row exists and a legacy `auth.json` exists, import it once;
+- if neither exists, require `AIQIEZI_BOOTSTRAP_PASSWORD`;
 - validate the bootstrap password strength before hashing;
 - persist the hash and set the must-change state;
-- fail startup clearly when neither a hash nor the env value exists.
+- fail startup clearly when no auth state can be loaded or created.
 
 Tests:
 
-- missing hash and missing env fails;
+- missing database auth and missing env fails;
 - weak bootstrap password fails;
 - valid bootstrap creates a hash and must-change state;
-- existing hash ignores the env value;
+- legacy auth file import is idempotent;
+- password changes clear clients and enroll the caller;
 - whitelist persistence round-trip.
 
 ### Step 1C.2 — Auth transport
@@ -631,9 +635,9 @@ create index clients_enabled_idx on clients(enabled);
 ```
 
 Do not create users, auth sessions, or login-token tables. The bootstrap
-password hash and temporary file whitelist remain server-local until Phase 3,
-which imports enrolled EndpointIds into the `clients` table and makes it the
-authorization source.
+password hash and client whitelist are stored in the `server_auth` and `clients`
+tables. A legacy `auth.json` is imported once and then ignored; it is never
+recreated.
 
 ### Step 2.4 — Domain schema
 

@@ -153,7 +153,7 @@ mod tests {
         assert_eq!(data["checks"]["database"], "ok");
         assert_eq!(data["checks"]["migrations"], "current");
         assert_eq!(data["database"]["status"], "ok");
-        assert_eq!(data["database"]["migrations"]["applied"], 4);
+        assert_eq!(data["database"]["migrations"]["applied"], 5);
         assert_eq!(data["database"]["migrations"]["pending"], 0);
         assert_eq!(data["media"]["status"], "ok");
         assert_eq!(data["assets"]["total"], 0);

@@ -9,18 +9,18 @@ use serde_json::json;
 
 use crate::auth;
 use crate::config::Config;
+use crate::db::Database;
 use crate::error::AppError;
 use crate::local_control::client;
 use crate::lock::InstanceLock;
 
 pub async fn run(config: &Config, offline: bool, keep_clients: bool) -> Result<(), AppError> {
-    let old_password = if auth::password_hash_exists(&config.keys_dir) {
-        Some(
-            rpassword::prompt_password("current password: ")
-                .map_err(|error| AppError::Runtime(anyhow::Error::from(error)))?,
-        )
-    } else {
+    let old_password = rpassword::prompt_password("current password (leave empty if not set): ")
+        .map_err(|error| AppError::Runtime(anyhow::Error::from(error)))?;
+    let old_password = if old_password.is_empty() {
         None
+    } else {
+        Some(old_password)
     };
     let new_password = rpassword::prompt_password("new password: ")
         .map_err(|error| AppError::Runtime(anyhow::Error::from(error)))?;
@@ -69,14 +69,13 @@ pub async fn run(config: &Config, offline: bool, keep_clients: bool) -> Result<(
     }
 
     let _lock = InstanceLock::acquire(&config.runtime_dir).map_err(AppError::Runtime)?;
-
-    auth::set_password_offline(
-        &config.keys_dir,
-        old_password.as_deref(),
-        &new_password,
-        keep_clients,
-    )
-    .map_err(AppError::Runtime)?;
+    let db = Database::connect(&config.database_url)
+        .await
+        .map_err(AppError::Runtime)?;
+    let result =
+        auth::set_password_offline(&db, old_password.as_deref(), &new_password, keep_clients).await;
+    db.close().await;
+    result.map_err(AppError::Runtime)?;
 
     if keep_clients {
         println!("password changed; existing clients remain authorized");

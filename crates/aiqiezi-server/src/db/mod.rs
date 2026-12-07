@@ -6,6 +6,7 @@
 */
 
 pub mod assets;
+pub mod auth;
 pub mod clients;
 mod database;
 pub mod vfs;

@@ -88,7 +88,7 @@ pub(super) async fn handle(
         }
     };
 
-    if let Err(error) = state.change_password(new_hash, remote_id) {
+    if let Err(error) = state.change_password(new_hash, remote_id).await {
         return Response::error(
             request_id,
             error_codes::INTERNAL,

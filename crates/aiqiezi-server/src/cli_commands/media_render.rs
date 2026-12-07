@@ -296,7 +296,7 @@ mod tests {
                 status: "ok".to_string(),
                 migrations: Some(MigrationsView {
                     status: "current".to_string(),
-                    applied: 4,
+                    applied: 5,
                     pending: 0,
                 }),
             },
