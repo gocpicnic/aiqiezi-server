@@ -26,6 +26,7 @@ pub struct Config {
     pub dns_server: Option<String>,
     pub bind_addr: Option<SocketAddr>,
     pub log_level: String,
+    pub download_concurrency: usize,
     pub bootstrap_password: Option<String>,
 }
 
@@ -44,6 +45,7 @@ impl fmt::Debug for Config {
             .field("dns_server", &self.dns_server)
             .field("bind_addr", &self.bind_addr)
             .field("log_level", &self.log_level)
+            .field("download_concurrency", &self.download_concurrency)
             .field(
                 "bootstrap_password",
                 &self.bootstrap_password.as_ref().map(|_| "<redacted>"),
@@ -51,6 +53,12 @@ impl fmt::Debug for Config {
             .finish()
     }
 }
+
+/// Default number of concurrent asset downloads.
+pub const DEFAULT_DOWNLOAD_CONCURRENCY: usize = 8;
+
+/// Upper bound for `AIQIEZI_DOWNLOAD_CONCURRENCY`.
+pub const MAX_DOWNLOAD_CONCURRENCY: usize = 64;
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ConfigError {
@@ -113,6 +121,10 @@ impl Config {
         let log_level =
             optional_nonempty(&vars, "AIQIEZI_LOG_LEVEL").unwrap_or_else(|| "info".to_string());
 
+        let download_concurrency = parse_download_concurrency(
+            optional_nonempty(&vars, "AIQIEZI_DOWNLOAD_CONCURRENCY").as_deref(),
+        );
+
         Ok(Self {
             keys_dir: data_dir.join("keys"),
             media_dir: data_dir.join("media"),
@@ -126,6 +138,7 @@ impl Config {
             dns_server: optional_nonempty(&vars, "AIQIEZI_DNS_SERVER"),
             bind_addr,
             log_level,
+            download_concurrency,
             bootstrap_password: optional_nonempty(&vars, "AIQIEZI_BOOTSTRAP_PASSWORD"),
         })
     }
@@ -161,6 +174,16 @@ fn parse_bool(name: &'static str, value: &str) -> Result<bool, ConfigError> {
             name,
             value: value.to_string(),
         }),
+    }
+}
+
+fn parse_download_concurrency(value: Option<&str>) -> usize {
+    let Some(value) = value else {
+        return DEFAULT_DOWNLOAD_CONCURRENCY;
+    };
+    match value.trim().parse::<usize>() {
+        Ok(0) | Err(_) => DEFAULT_DOWNLOAD_CONCURRENCY,
+        Ok(value) => value.min(MAX_DOWNLOAD_CONCURRENCY),
     }
 }
 
@@ -210,7 +233,20 @@ mod tests {
         assert_eq!(config.dns_server, None);
         assert_eq!(config.bind_addr, None);
         assert_eq!(config.log_level, "info");
+        assert_eq!(config.download_concurrency, 8);
         assert_eq!(config.bootstrap_password, None);
+    }
+
+    #[test]
+    fn parses_download_concurrency() {
+        assert_eq!(super::parse_download_concurrency(None), 8);
+        assert_eq!(super::parse_download_concurrency(Some("8")), 8);
+        assert_eq!(super::parse_download_concurrency(Some(" 16 ")), 16);
+        assert_eq!(super::parse_download_concurrency(Some("1")), 1);
+        assert_eq!(super::parse_download_concurrency(Some("0")), 8);
+        assert_eq!(super::parse_download_concurrency(Some("-1")), 8);
+        assert_eq!(super::parse_download_concurrency(Some("999")), 64);
+        assert_eq!(super::parse_download_concurrency(Some("invalid")), 8);
     }
 
     #[test]
@@ -245,6 +281,7 @@ mod tests {
                 "/tmp/aiqiezi-runtime".to_string(),
             ),
             ("AIQIEZI_LOG_LEVEL".to_string(), "debug".to_string()),
+            ("AIQIEZI_DOWNLOAD_CONCURRENCY".to_string(), "16".to_string()),
             (
                 "AIQIEZI_BOOTSTRAP_PASSWORD".to_string(),
                 "ChangeMe-123!".to_string(),
@@ -263,6 +300,7 @@ mod tests {
         assert_eq!(config.dns_server.as_deref(), Some("dns.example"));
         assert_eq!(config.runtime_dir, PathBuf::from("/tmp/aiqiezi-runtime"));
         assert_eq!(config.log_level, "debug");
+        assert_eq!(config.download_concurrency, 16);
         assert_eq!(config.bootstrap_password.as_deref(), Some("ChangeMe-123!"));
     }
 
@@ -276,6 +314,7 @@ mod tests {
             ("AIQIEZI_BIND_ADDR".to_string(), "".to_string()),
             ("AIQIEZI_RUNTIME_DIR".to_string(), "".to_string()),
             ("AIQIEZI_LOG_LEVEL".to_string(), "".to_string()),
+            ("AIQIEZI_DOWNLOAD_CONCURRENCY".to_string(), "".to_string()),
             ("AIQIEZI_BOOTSTRAP_PASSWORD".to_string(), "".to_string()),
         ]);
 
@@ -287,6 +326,7 @@ mod tests {
         assert_eq!(config.bind_addr, None);
         assert_eq!(config.runtime_dir, PathBuf::from("/run/aiqiezi"));
         assert_eq!(config.log_level, "info");
+        assert_eq!(config.download_concurrency, 8);
         assert_eq!(config.bootstrap_password, None);
     }
 

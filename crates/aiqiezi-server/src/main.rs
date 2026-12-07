@@ -160,6 +160,7 @@ fn run(cli: Cli) -> Result<(), AppError> {
     tracing::info!(
         data_dir = %config.data_dir.display(),
         auto_migrate = config.auto_migrate,
+        download_concurrency = config.download_concurrency,
         "configuration loaded"
     );
 

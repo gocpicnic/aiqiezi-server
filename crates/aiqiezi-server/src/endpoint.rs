@@ -470,6 +470,7 @@ mod tests {
             dns_server: None,
             bind_addr: None,
             log_level: "info".to_string(),
+            download_concurrency: crate::config::DEFAULT_DOWNLOAD_CONCURRENCY,
             bootstrap_password: None,
         }
     }

@@ -243,6 +243,9 @@ create index clients_enabled_idx on clients(enabled);
   when the preferred provider is offline or lacks the blob.
 - Share one `Downloader` across the download manager so its connection pool is
   reused across assets. Do not create a new downloader per asset.
+- `AIQIEZI_DOWNLOAD_CONCURRENCY` bounds the number of concurrent asset
+  downloads (default `8`, maximum `64`). Do not hard-code the concurrency in
+  the download manager; read it from `Config`.
 - One JSON `import` request handles one file or one folder. The client walks
   directories and sends folders in pre-order before their files.
 - Import is asynchronous. The server inserts or re-queues PostgreSQL metadata

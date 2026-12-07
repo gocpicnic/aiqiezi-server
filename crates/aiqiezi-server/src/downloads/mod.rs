@@ -23,7 +23,6 @@ use crate::db::Database;
 use crate::media::MediaStore;
 use crate::shutdown::Shutdown;
 
-const MAX_CONCURRENT_DOWNLOADS: usize = 4;
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
 const BASE_RETRY_SECS: u64 = 30;
 const MAX_RETRY_SECS: u64 = 3600;
@@ -35,8 +34,12 @@ pub async fn run(
     endpoint: Endpoint,
     auth: AuthState,
     notify: Arc<Notify>,
+    concurrency: usize,
     shutdown: Shutdown,
 ) {
+    let concurrency = concurrency.max(1);
+    info!(concurrency, "asset download manager starting");
+
     match db.reset_downloading_assets().await {
         Ok(0) => {}
         Ok(count) => info!(count, "reset interrupted asset downloads to pending"),
@@ -46,7 +49,7 @@ pub async fn run(
     let downloader = media.downloader(&endpoint);
     let mut tasks = JoinSet::new();
     loop {
-        fill_tasks(&db, &media, &downloader, &auth, &mut tasks).await;
+        fill_tasks(&db, &media, &downloader, &auth, &mut tasks, concurrency).await;
 
         let notified = notify.notified();
         tokio::select! {
@@ -72,9 +75,10 @@ async fn fill_tasks(
     downloader: &Downloader,
     auth: &AuthState,
     tasks: &mut JoinSet<()>,
+    concurrency: usize,
 ) {
-    while tasks.len() < MAX_CONCURRENT_DOWNLOADS {
-        let slots = MAX_CONCURRENT_DOWNLOADS - tasks.len();
+    while tasks.len() < concurrency {
+        let slots = concurrency - tasks.len();
         let candidates = match db.claim_download_candidates(slots as i64).await {
             Ok(candidates) => candidates,
             Err(error) => {

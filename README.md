@@ -312,6 +312,13 @@ order; if the preferred client is offline or lacks the blob, the downloader
 falls through to the next providers. It does not accept iroh-blobs push requests
 for imports.
 
+`AIQIEZI_DOWNLOAD_CONCURRENCY` controls how many assets the download manager
+processes concurrently. The default is `8`; values above `64` are clamped to
+`64`, while invalid, zero, or negative values fall back to `8`. The effective
+value is logged at startup and as the download manager starts. Raise it for
+low-latency local networks and lower it when the server storage is the
+bottleneck.
+
 The server preflight uses PostgreSQL `assets.storage_status` and the VFS path.
 It does not query the blob store on a normal import check:
 
@@ -503,7 +510,7 @@ the binary. Check it with:
 
 ```bash
 make version
-# aiqiezi-server 0.10.2 (build 20261204091659)
+# aiqiezi-server 0.10.3 (build <YYYYMMDDHHMMSS>)
 ```
 
 Run the daemon manually:
@@ -544,8 +551,8 @@ The build reads the manual semantic version from Cargo metadata and adds the
 UTC build timestamp, for example:
 
 ```text
-ghcr.io/gocpicnic/aiqiezi-server:v0.10.2
-ghcr.io/gocpicnic/aiqiezi-server:v0.10.2-20261204091659
+ghcr.io/gocpicnic/aiqiezi-server:v0.10.3
+ghcr.io/gocpicnic/aiqiezi-server:v0.10.3-<YYYYMMDDHHMMSS>
 ```
 
 The build also tags the same image as:

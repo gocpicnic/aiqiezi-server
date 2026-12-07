@@ -32,6 +32,8 @@ services:
       AIQIEZI_DATABASE_URL: "postgres://aiqiezi:ChangeMePg123@127.0.0.1:5432/aiqiezi"
       AIQIEZI_AUTO_MIGRATE: "false"
       AIQIEZI_LOG_LEVEL: info
+      # Concurrent asset downloads (1-64). Default: 8.
+      AIQIEZI_DOWNLOAD_CONCURRENCY: "16"
       # AIQIEZI_LOG_MAX_FILES: "10"
       # Optional iroh settings:
       # AIQIEZI_RELAY_URL: ""

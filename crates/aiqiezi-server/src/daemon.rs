@@ -83,6 +83,7 @@ pub async fn run(config: &Config) -> anyhow::Result<()> {
         running_endpoint.endpoint(),
         running_endpoint.auth(),
         running_endpoint.download_notify(),
+        config.download_concurrency,
         shutdown.clone(),
     ));
 
