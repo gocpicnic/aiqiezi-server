@@ -36,8 +36,8 @@ make docker-push
 build tags the semantic version, a dated image, and `latest`:
 
 ```text
-ghcr.io/gocpicnic/aiqiezi-server:v0.10.6
-ghcr.io/gocpicnic/aiqiezi-server:v0.10.6-20261207064156
+ghcr.io/gocpicnic/aiqiezi-server:v0.10.7
+ghcr.io/gocpicnic/aiqiezi-server:v0.10.7-<YYYYMMDDHHMMSS>
 ghcr.io/gocpicnic/aiqiezi-server:latest
 ```
 
@@ -81,12 +81,12 @@ This creates semantic, dated, and `latest` tags. Export all three:
 
 ```bash
 IMAGE=ghcr.io/gocpicnic/aiqiezi-server
-TAG=v0.10.6-20261207064156
+TAG=v0.10.7-<YYYYMMDDHHMMSS>
 ARCHIVE=imagefiles/aiqiezi-server-${TAG}.tar
 
 mkdir -p imagefiles
 docker save -o "$ARCHIVE" \
-  "${IMAGE}:v0.10.6" \
+  "${IMAGE}:v0.10.7" \
   "${IMAGE}:${TAG}" \
   "${IMAGE}:latest"
 

@@ -71,8 +71,10 @@ Keep one command per file in both layers:
 
 ```text
 crates/aiqiezi-server/src/
-├── cli_commands/                  # local CLI commands
-│   ├── mod.rs                 # declarations and dispatch only
+├── cli_commands/
+│   ├── mod.rs                 # declarations and re-exports only
+│   ├── dispatch.rs            # command dispatch
+│   ├── shared.rs              # response helpers
 │   ├── start.rs
 │   ├── whoami.rs
 │   ├── set_password.rs
@@ -84,25 +86,31 @@ crates/aiqiezi-server/src/
 │   ├── vfs_tree.rs
 │   ├── vfs_stat.rs
 │   ├── vfs_count.rs
+│   ├── media_render.rs
 │   ├── vfs_render.rs
 │   └── shutdown.rs
-├── db/                        # pool, migration status, repositories
-│   ├── mod.rs
+├── db/
+│   ├── mod.rs                 # declarations and re-exports only
+│   ├── database.rs            # pool, migrations, health
 │   ├── clients.rs
 │   ├── assets.rs
 │   └── vfs.rs
-├── media/                     # iroh-blobs store and downloader
-│   └── mod.rs
-├── downloads/                 # PostgreSQL-backed asset download manager
-│   └── mod.rs
-├── diagnostics/               # read-only asset/blob consistency summaries
-│   └── mod.rs
-├── vfs/                       # VFS path parsing and shared read operations
-│   └── mod.rs
+├── media.rs                   # iroh-blobs store and downloader
+├── downloads/
+│   ├── mod.rs                 # index only
+│   ├── manager.rs             # run loop and shared context
+│   ├── queue.rs               # claim batch
+│   ├── worker.rs              # transfer and retry
+│   └── completion.rs          # batched completion writer
+├── diagnostics.rs             # read-only consistency summaries
+├── vfs.rs                     # VFS path parsing and read operations
 ├── json_handler/
-│   ├── mod.rs                 # iroh JSON framing and handler only
-│   └── commands/                  # iroh JSON command handlers
-│       ├── mod.rs             # declarations and dispatch only
+│   ├── mod.rs                 # index only
+│   ├── handler.rs             # iroh JSON framing and handler
+│   ├── test_support.rs
+│   └── commands/
+│       ├── mod.rs             # index only
+│       ├── dispatch.rs
 │       ├── ping.rs
 │       ├── server_info.rs
 │       ├── status.rs
@@ -113,16 +121,22 @@ crates/aiqiezi-server/src/
 │       ├── vfs_count.rs
 │       └── import.rs
 ├── auth_handler/
-│   ├── mod.rs                 # auth ALPN framing and handler only
-│   └── commands/                  # auth command handlers
-│       ├── mod.rs             # declarations and dispatch only
+│   ├── mod.rs                 # index only
+│   ├── handler.rs             # auth ALPN framing and handler
+│   ├── test_support.rs
+│   └── commands/
+│       ├── mod.rs             # index only
+│       ├── dispatch.rs
 │       ├── login.rs
 │       └── change_password.rs
 └── local_control/
-    ├── mod.rs                 # local control socket, state, framing only
+    ├── mod.rs                 # index only
+    ├── server.rs              # socket, state, framing
     ├── client.rs              # local control socket client
-    └── commands/                  # daemon-side local control handlers
-        ├── mod.rs             # declarations and dispatch only
+    ├── test_support.rs
+    └── commands/
+        ├── mod.rs             # index only
+        ├── dispatch.rs
         ├── status.rs
         ├── healthcheck.rs
         ├── media_status.rs
@@ -137,9 +151,12 @@ crates/aiqiezi-server/src/
 ```
 
 - Each command file owns one public `run` or `handle` entry point.
-- `mod.rs` files do not contain command logic.
-- Tests live beside the command they exercise.
-- Socket-level tests stay in `local_control/mod.rs`.
+- `mod.rs` files are indexes only: module declarations and re-exports. Do not
+  put implementation or dispatch logic in them.
+- Leaf modules without submodules use a single `name.rs` file. Do not create a
+  directory whose only file is `mod.rs`.
+- Tests live beside the implementation they exercise.
+- Socket-level tests stay in `local_control/server.rs`.
 - Offline commands such as `migrate` belong in `commands/` and acquire the
   instance lock; they do not use the local control socket.
 - Online admin commands use `local.sock`.

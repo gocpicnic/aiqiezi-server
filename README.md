@@ -520,7 +520,7 @@ the binary. Check it with:
 
 ```bash
 make version
-# aiqiezi-server 0.10.6 (build 20261207064156)
+# aiqiezi-server 0.10.7 (build <YYYYMMDDHHMMSS>)
 ```
 
 Run the daemon manually:
@@ -561,8 +561,8 @@ The build reads the manual semantic version from Cargo metadata and adds the
 UTC build timestamp, for example:
 
 ```text
-ghcr.io/gocpicnic/aiqiezi-server:v0.10.6
-ghcr.io/gocpicnic/aiqiezi-server:v0.10.6-20261207064156
+ghcr.io/gocpicnic/aiqiezi-server:v0.10.7
+ghcr.io/gocpicnic/aiqiezi-server:v0.10.7-<YYYYMMDDHHMMSS>
 ```
 
 The build also tags the same image as:
