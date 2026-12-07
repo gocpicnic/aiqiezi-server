@@ -188,7 +188,8 @@ crates/aiqiezi-server/src/
 - `argon2` / `password-hash` for bootstrap password storage.
 - `tracing` for structured logs.
 - `anyhow` at application boundaries; `thiserror` for typed library errors.
-- `image` and `ffmpeg`/`ffprobe` for media processing later.
+- No image/video codec or ffmpeg dependency in the server; media
+  processing is client-side.
 - Docker Compose for deployment.
 
 ## Server responsibilities
@@ -199,7 +200,7 @@ crates/aiqiezi-server/src/
 - PostgreSQL schema, migrations, and queries;
 - content-addressed media storage;
 - upload/download coordination;
-- thumbnail and media metadata generation later;
+- store client-supplied asset properties without parsing media;
 - pagination, cursors, and search;
 - backups, integrity checks, and maintenance;
 - health and operational status.
@@ -275,6 +276,10 @@ create index clients_enabled_idx on clients(enabled);
   asset, and `completion.rs` writes batched completion updates.
 - One JSON `import` request handles one file or one folder. The client walks
   directories and sends folders in pre-order before their files.
+- Import may carry optional client-extracted properties (width, height,
+  duration, captured_at, camera, orientation). The server stores them as
+  metadata and never parses the media. Do not overwrite non-null values with
+  null.
 - Import is asynchronous. The server inserts or re-queues PostgreSQL metadata
   with `storage_status = 'pending'` and returns `queued`; the client does not
   wait for the blob transfer.
@@ -313,7 +318,9 @@ create index clients_enabled_idx on clients(enabled);
 - The resulting layout is content-addressed, for example
   `media/data/<hash>.data`.
 - Verify every imported file against its content hash and size.
-- Preserve originals; generate thumbnails and previews separately.
+- Preserve originals. The server never decodes or transcodes media and
+  never generates thumbnails or previews. Clients generate local thumbnails
+  and send extracted properties as metadata.
 - Deduplicate identical content by hash.
 - Never modify an original in place.
 - Keep storage paths configurable; do not hardcode production paths.

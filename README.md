@@ -102,6 +102,11 @@ the server filesystem directly.
 - **Local control socket**: local-only server commands over a Unix domain socket.
 - **Instance lock**: prevents two daemons from sharing one data directory.
 
+The server stores originals and metadata only. It does not decode, transcode, or
+generate thumbnails or previews. Clients extract EXIF/dimensions/duration and
+send properties with import; thumbnails are a client-local cache. The server
+image contains no image/video codecs or ffmpeg.
+
 ## Security model
 
 Initial client enrollment uses a bootstrap password configured on the server:
@@ -682,8 +687,9 @@ foundation are implemented:
   deployment guide
 - in-process transport, import, media-download, and lock/local control tests
 
-The remaining domains are thumbnails, tags/albums, search indexes, media jobs,
-asset read APIs, and the Phase 3 client whitelist. Client authorization is
+The remaining domains are tags/albums, metadata search indexes, asset read
+APIs, and the Phase 3 client whitelist. Thumbnails and media property extraction
+are client-side; the server does not run media jobs. Client authorization is
 currently file-backed and bootstrap-enrolled. Next phase: the remaining
 Phase 2.4 domain tables and Phase 3 whitelist authorization.
 

@@ -26,8 +26,9 @@ the Cargo package version plus a `YYYYMMDDHHMMSS` UTC build timestamp. CI image
 publishing is still deferred.
 
 Deferred: remaining Phase 2.4 tables (`meta_entries`, `asset_search`,
-`upload_sessions`, `media_jobs`), thumbnails/search/read APIs, and the Phase 3
-PostgreSQL whitelist.
+`upload_sessions`, `asset_properties`), metadata/search/read APIs, and the
+Phase 3 PostgreSQL whitelist. Thumbnails and media property extraction are
+client-side.
 
 Next: remaining Phase 2.4 tables and Phase 3 whitelist authorization.
 
@@ -637,7 +638,8 @@ authorization source.
 ### Step 2.4 — Domain schema
 
 Status: `assets` and `vfs_nodes` are implemented. `meta_entries`,
-`asset_search`, `upload_sessions`, and `media_jobs` remain deferred.
+`asset_search`, `upload_sessions`, and `asset_properties` remain deferred.
+`media_jobs` is not planned; media processing is client-side.
 
 Create migrations for:
 
@@ -647,7 +649,7 @@ vfs_nodes
 meta_entries
 asset_search
 upload_sessions
-media_jobs
+asset_properties
 ```
 
 Requirements:
@@ -710,7 +712,9 @@ Deferred:
 
 - `import --wait` and a dedicated import-status read API;
 - parallel client-side submissions;
-- thumbnails, EXIF, and metadata extraction;
+- client-side EXIF/dimension/duration extraction; the server stores supplied
+  properties without parsing media;
+- client-local thumbnail cache; the server never generates thumbnails;
 - `import-dir` batching at the server API level.
 
 ### Step 2.4c — Storage diagnostics
@@ -933,6 +937,10 @@ Implement:
 Do not add Tantivy unless real usage proves PostgreSQL search is
 insufficient.
 
+Search indexes contain metadata supplied by clients. The server does not parse
+media to populate them; EXIF, dimensions, and duration come from import
+properties.
+
 ## Phase 7 — Docker, CI/CD, and deployment
 
 The production target is the owner's self-hosted server, behind NAT. GitHub
@@ -1000,7 +1008,8 @@ deferred until there is a real ARM target; when needed, use a native ARM64
 build runner rather than QEMU emulation. Docker Desktop on macOS or Windows and
 native server builds on those platforms are not supported.
 
-FFmpeg and video processing will live in a separate media-worker image later.
+Media processing is client-side. The server image contains no image/video
+codecs, no ffmpeg/ffprobe, and no media-worker service.
 
 ### Step 7.2 — Compose stack
 
@@ -1308,8 +1317,11 @@ Implemented:
 Not implemented yet:
 
 - remaining Phase 2.4 tables (`meta_entries`, `asset_search`,
-  `upload_sessions`, `media_jobs`);
+  `upload_sessions`, `asset_properties`);
 - Phase 3 PostgreSQL-backed client whitelist administration;
-- thumbnails, search, and read APIs.
+- metadata search and read APIs.
+
+Client-side follow-up, outside this server plan: property extraction and local
+thumbnails.
 
 Next: remaining Phase 2.4 tables and Phase 3 whitelist authorization.
