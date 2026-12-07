@@ -419,6 +419,7 @@ impl Database {
     }
 
     /// Mark an existing asset as present in the media store.
+    #[cfg(test)]
     pub async fn mark_asset_complete(&self, id: Uuid) -> anyhow::Result<AssetRecord> {
         sqlx::query_as::<_, AssetRecord>(
             "update assets
@@ -436,6 +437,27 @@ impl Database {
         .await
         .context("mark asset complete")?
         .context("asset disappeared while marking complete")
+    }
+
+    /// Mark a batch of claimed assets complete in one transaction.
+    pub async fn mark_assets_complete(&self, ids: &[Uuid]) -> anyhow::Result<u64> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let result = sqlx::query(
+            "update assets
+             set storage_status = 'complete',
+                 downloaded_at = now(),
+                 next_attempt_at = null,
+                 last_error = null
+             where id = any($1)
+               and storage_status = 'downloading'",
+        )
+        .bind(ids)
+        .execute(&self.pool)
+        .await
+        .context("mark assets complete")?;
+        Ok(result.rows_affected())
     }
 
     #[cfg(test)]
@@ -724,6 +746,34 @@ mod tests {
         assert!(complete.next_attempt_at.is_none());
         assert!(complete.last_error.is_none());
         assert!(complete.downloaded_at.is_some());
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore = "requires PostgreSQL; run `make test-db`"]
+    async fn batch_marking_assets_complete_is_atomic(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let owner = [1_u8; 32];
+        let (first, _) = db.queue_asset(&hash(30), 10, None, &owner).await.unwrap();
+        let (second, _) = db.queue_asset(&hash(31), 11, None, &owner).await.unwrap();
+        let claimed = db.claim_download_candidates(10).await.unwrap();
+        assert_eq!(claimed.len(), 2);
+
+        let updated = db
+            .mark_assets_complete(&[first.id, second.id])
+            .await
+            .unwrap();
+        assert_eq!(updated, 2);
+
+        for id in [first.id, second.id] {
+            let found = db.find_asset_by_id(id).await.unwrap().unwrap();
+            assert_eq!(found.storage_status, STORAGE_STATUS_COMPLETE);
+            assert!(found.downloaded_at.is_some());
+            assert!(found.next_attempt_at.is_none());
+            assert!(found.last_error.is_none());
+        }
+
+        // Already-complete assets are not updated again.
+        assert_eq!(db.mark_assets_complete(&[first.id]).await.unwrap(), 0);
     }
 
     #[sqlx::test(migrations = "../../migrations")]

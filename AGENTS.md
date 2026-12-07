@@ -246,6 +246,13 @@ create index clients_enabled_idx on clients(enabled);
 - `AIQIEZI_DOWNLOAD_CONCURRENCY` bounds the number of concurrent asset
   downloads (default `8`, maximum `64`). Do not hard-code the concurrency in
   the download manager; read it from `Config`.
+- Claim due assets in batches of up to 1024 rows and buffer them in memory.
+  Only `AIQIEZI_DOWNLOAD_CONCURRENCY` transfers run at once; the rest wait in
+  the buffer. `downloading` means claimed, not necessarily actively
+  transferring.
+- Batch successful completion updates (128 rows or every 5 seconds) into one
+  PostgreSQL transaction. Keep failure updates per asset so each asset keeps
+  its own backoff.
 - One JSON `import` request handles one file or one folder. The client walks
   directories and sends folders in pre-order before their files.
 - Import is asynchronous. The server inserts or re-queues PostgreSQL metadata

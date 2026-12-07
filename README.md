@@ -319,6 +319,14 @@ value is logged at startup and as the download manager starts. Raise it for
 low-latency local networks and lower it when the server storage is the
 bottleneck.
 
+The manager claims up to 1024 due assets in one PostgreSQL update and buffers
+them in memory. The configured concurrency is the number of active transfers;
+the rest wait in the buffer. Successful downloads are sent to a completion
+writer that records them in batches: it flushes every 5 seconds, or sooner
+when 128 completions accumulate. Claim, completion, and failure writes remain
+at-least-once; a crash or shutdown before a completion batch is flushed returns
+those rows to `pending` on the next startup.
+
 The server preflight uses PostgreSQL `assets.storage_status` and the VFS path.
 It does not query the blob store on a normal import check:
 
@@ -342,10 +350,12 @@ the existing hash in `existing_content_hash`, and a `renamed from ...` message.
 `missing`. The download manager claims due `pending` and `failed` rows with
 `FOR UPDATE SKIP LOCKED`, verifies the BLAKE3 hash and size, creates the
 persistent `blob:<hash>` tag, and marks the asset `complete` with
-`downloaded_at`. Failures record `last_error` and retry with a 30-second to
-1-hour exponential backoff. On startup, interrupted `downloading` rows are
-reset to `pending`. `missing` rows are re-queued by a later import or an
-explicit reconciliation; they are not downloaded automatically.
+`downloaded_at`. A `downloading` row has been claimed by the manager; it may be
+actively transferring or still waiting in the in-memory buffer. Failures record
+`last_error` and retry with a 30-second to 1-hour exponential backoff. On
+startup, interrupted `downloading` rows are reset to `pending`. `missing` rows
+are re-queued by a later import or an explicit reconciliation; they are not
+downloaded automatically.
 
 The client keeps its `import/<hash>` tag while the asset is queued and removes
 it when the server reports `skip` or `register`. The source file must remain
@@ -510,7 +520,7 @@ the binary. Check it with:
 
 ```bash
 make version
-# aiqiezi-server 0.10.3 (build 20261207042701)
+# aiqiezi-server 0.10.4 (build <YYYYMMDDHHMMSS>)
 ```
 
 Run the daemon manually:
@@ -551,8 +561,8 @@ The build reads the manual semantic version from Cargo metadata and adds the
 UTC build timestamp, for example:
 
 ```text
-ghcr.io/gocpicnic/aiqiezi-server:v0.10.3
-ghcr.io/gocpicnic/aiqiezi-server:v0.10.3-20261207042701
+ghcr.io/gocpicnic/aiqiezi-server:v0.10.4
+ghcr.io/gocpicnic/aiqiezi-server:v0.10.4-<YYYYMMDDHHMMSS>
 ```
 
 The build also tags the same image as:

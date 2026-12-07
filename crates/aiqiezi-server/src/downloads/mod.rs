@@ -5,6 +5,7 @@
   license that can be found in the LICENSE file.
 */
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,9 +14,10 @@ use iroh::{Endpoint, EndpointId};
 use iroh_blobs::api::downloader::Downloader;
 use iroh_blobs::Hash;
 use rand::seq::SliceRandom;
-use tokio::sync::Notify;
+use tokio::sync::{mpsc, Notify};
 use tokio::task::JoinSet;
 use tracing::{info, warn};
+use uuid::Uuid;
 
 use crate::auth::AuthState;
 use crate::db::assets::AssetRecord;
@@ -23,6 +25,10 @@ use crate::db::Database;
 use crate::media::MediaStore;
 use crate::shutdown::Shutdown;
 
+const CLAIM_BATCH_SIZE: usize = 1024;
+const COMPLETION_BATCH_SIZE: usize = 128;
+const COMPLETION_CHANNEL_CAPACITY: usize = 1024;
+const COMPLETION_FLUSH_INTERVAL: Duration = Duration::from_secs(5);
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
 const BASE_RETRY_SECS: u64 = 30;
 const MAX_RETRY_SECS: u64 = 3600;
@@ -46,10 +52,25 @@ pub async fn run(
         Err(error) => warn!("reset interrupted asset downloads failed: {error:#}"),
     }
 
-    let downloader = media.downloader(&endpoint);
+    let (completion_tx, completion_rx) = mpsc::channel::<Uuid>(COMPLETION_CHANNEL_CAPACITY);
+    let completion_task = tokio::spawn(completion_writer(
+        db.clone(),
+        completion_rx,
+        shutdown.clone(),
+    ));
+    let context = DownloadContext {
+        db: db.clone(),
+        media: media.clone(),
+        downloader: media.downloader(&endpoint),
+        auth,
+        completion_tx,
+    };
+
+    let mut queue = VecDeque::new();
     let mut tasks = JoinSet::new();
     loop {
-        fill_tasks(&db, &media, &downloader, &auth, &mut tasks, concurrency).await;
+        fill_queue(&db, &mut queue, concurrency).await;
+        spawn_downloads(&context, &mut tasks, &mut queue, concurrency);
 
         let notified = notify.notified();
         tokio::select! {
@@ -66,67 +87,86 @@ pub async fn run(
 
     tasks.abort_all();
     while tasks.join_next().await.is_some() {}
-    info!("asset download manager stopped");
-}
-
-async fn fill_tasks(
-    db: &Database,
-    media: &MediaStore,
-    downloader: &Downloader,
-    auth: &AuthState,
-    tasks: &mut JoinSet<()>,
-    concurrency: usize,
-) {
-    while tasks.len() < concurrency {
-        let slots = concurrency - tasks.len();
-        let candidates = match db.claim_download_candidates(slots as i64).await {
-            Ok(candidates) => candidates,
-            Err(error) => {
-                warn!("claim asset downloads failed: {error:#}");
-                return;
-            }
-        };
-        if candidates.is_empty() {
-            return;
-        }
-
-        for asset in candidates {
-            let db = db.clone();
-            let media = media.clone();
-            let downloader = downloader.clone();
-            let auth = auth.clone();
-            tasks.spawn(async move {
-                download_asset(db, media, downloader, auth, asset).await;
-            });
-        }
+    drop(context);
+    if let Err(error) = completion_task.await {
+        warn!("asset completion writer task failed: {error}");
     }
+    info!(buffered = queue.len(), "asset download manager stopped");
 }
 
-async fn download_asset(
+#[derive(Clone)]
+struct DownloadContext {
     db: Database,
     media: MediaStore,
     downloader: Downloader,
     auth: AuthState,
-    asset: AssetRecord,
+    completion_tx: mpsc::Sender<Uuid>,
+}
+
+async fn fill_queue(db: &Database, queue: &mut VecDeque<AssetRecord>, concurrency: usize) {
+    if queue.len() >= concurrency {
+        return;
+    }
+    match db.claim_download_candidates(CLAIM_BATCH_SIZE as i64).await {
+        Ok(candidates) if !candidates.is_empty() => {
+            info!(
+                claimed = candidates.len(),
+                buffered = queue.len() + candidates.len(),
+                "claimed asset downloads"
+            );
+            queue.extend(candidates);
+        }
+        Ok(_) => {}
+        Err(error) => warn!("claim asset downloads failed: {error:#}"),
+    }
+}
+
+fn spawn_downloads(
+    context: &DownloadContext,
+    tasks: &mut JoinSet<()>,
+    queue: &mut VecDeque<AssetRecord>,
+    concurrency: usize,
 ) {
+    while tasks.len() < concurrency {
+        let Some(asset) = queue.pop_front() else {
+            break;
+        };
+        let context = context.clone();
+        tasks.spawn(async move {
+            download_asset(context, asset).await;
+        });
+    }
+}
+
+async fn download_asset(context: DownloadContext, asset: AssetRecord) {
     let hash = match TryInto::<[u8; 32]>::try_into(asset.content_hash.as_slice()) {
         Ok(bytes) => Hash::from_bytes(bytes),
         Err(_) => {
-            fail_asset(&db, &asset, anyhow::anyhow!("invalid content hash length")).await;
+            fail_asset(
+                &context.db,
+                &asset,
+                anyhow::anyhow!("invalid content hash length"),
+            )
+            .await;
             return;
         }
     };
     let size = match u64::try_from(asset.size_bytes) {
         Ok(size) => size,
         Err(_) => {
-            fail_asset(&db, &asset, anyhow::anyhow!("invalid asset size")).await;
+            fail_asset(&context.db, &asset, anyhow::anyhow!("invalid asset size")).await;
             return;
         }
     };
 
-    let providers = providers_for(auth.client_ids(), &asset.created_by);
+    let providers = providers_for(context.auth.client_ids(), &asset.created_by);
     if providers.is_empty() {
-        fail_asset(&db, &asset, anyhow::anyhow!("no whitelisted clients")).await;
+        fail_asset(
+            &context.db,
+            &asset,
+            anyhow::anyhow!("no whitelisted clients"),
+        )
+        .await;
         return;
     }
 
@@ -138,26 +178,101 @@ async fn download_asset(
         "downloading queued asset"
     );
 
-    if let Err(error) = media.download_with(&downloader, hash, providers).await {
-        fail_asset(&db, &asset, error).await;
+    if let Err(error) = context
+        .media
+        .download_with(&context.downloader, hash, providers)
+        .await
+    {
+        fail_asset(&context.db, &asset, error).await;
         return;
     }
-    if let Err(error) = media.verify_blob(hash, size).await {
-        fail_asset(&db, &asset, error).await;
+    if let Err(error) = context.media.verify_blob(hash, size).await {
+        fail_asset(&context.db, &asset, error).await;
         return;
     }
-    if let Err(error) = media.ensure_tag(hash).await {
-        fail_asset(&db, &asset, error).await;
+    if let Err(error) = context.media.ensure_tag(hash).await {
+        fail_asset(&context.db, &asset, error).await;
         return;
     }
 
-    match db.mark_asset_complete(asset.id).await {
-        Ok(_) => info!(asset = %asset.id, hash = %hash, "asset download complete"),
-        Err(error) => warn!(
+    if let Err(error) = context.completion_tx.send(asset.id).await {
+        warn!(
             asset = %asset.id,
             hash = %hash,
-            "blob downloaded but marking asset complete failed: {error:#}"
-        ),
+            "asset completion writer stopped: {error}"
+        );
+        return;
+    }
+    info!(asset = %asset.id, hash = %hash, "asset download complete");
+}
+
+async fn completion_writer(db: Database, mut rx: mpsc::Receiver<Uuid>, shutdown: Shutdown) {
+    let mut pending = Vec::with_capacity(COMPLETION_BATCH_SIZE);
+    let mut ticker = tokio::time::interval(COMPLETION_FLUSH_INTERVAL);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+    loop {
+        tokio::select! {
+            _ = shutdown.wait() => {
+                flush_completions(&db, &mut pending).await;
+                break;
+            }
+            received = rx.recv() => {
+                match received {
+                    Some(id) => {
+                        pending.push(id);
+                        if pending.len() >= COMPLETION_BATCH_SIZE {
+                            flush_completions(&db, &mut pending).await;
+                        }
+                    }
+                    None => {
+                        flush_completions(&db, &mut pending).await;
+                        break;
+                    }
+                }
+            }
+            _ = ticker.tick() => {
+                if !pending.is_empty() {
+                    flush_completions(&db, &mut pending).await;
+                }
+            }
+        }
+    }
+}
+
+async fn flush_completions(db: &Database, pending: &mut Vec<Uuid>) {
+    if pending.is_empty() {
+        return;
+    }
+    let count = pending.len();
+    for attempt in 1..=3 {
+        match db.mark_assets_complete(pending).await {
+            Ok(updated) if updated as usize == count => {
+                info!(count, "asset completion batch recorded");
+                pending.clear();
+                return;
+            }
+            Ok(updated) => {
+                warn!(count, updated, "asset completion batch partially recorded");
+                pending.clear();
+                return;
+            }
+            Err(error) if attempt < 3 => {
+                warn!(
+                    attempt,
+                    count, "record asset completion batch failed: {error:#}; retrying"
+                );
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            Err(error) => {
+                warn!(
+                    count,
+                    "record asset completion batch failed: {error:#}; assets remain claimed"
+                );
+                pending.clear();
+                return;
+            }
+        }
     }
 }
 
