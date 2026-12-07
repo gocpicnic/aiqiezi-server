@@ -520,7 +520,7 @@ the binary. Check it with:
 
 ```bash
 make version
-# aiqiezi-server 0.10.6 (build <YYYYMMDDHHMMSS>)
+# aiqiezi-server 0.10.6 (build 20261207064156)
 ```
 
 Run the daemon manually:
@@ -562,7 +562,7 @@ UTC build timestamp, for example:
 
 ```text
 ghcr.io/gocpicnic/aiqiezi-server:v0.10.6
-ghcr.io/gocpicnic/aiqiezi-server:v0.10.6-<YYYYMMDDHHMMSS>
+ghcr.io/gocpicnic/aiqiezi-server:v0.10.6-20261207064156
 ```
 
 The build also tags the same image as:
