@@ -453,7 +453,9 @@ create index clients_enabled_idx on clients(enabled);
   private server key remains under the keys directory with `0600`; the keys
   directory uses `0700`.
 - On the first startup after upgrade, import a legacy `keys/auth.json` into
-  PostgreSQL and rename it to `auth.json.migrated`; never recreate it.
+  PostgreSQL and rename it to `auth.json.migrated`; never recreate it. After
+  verification, move the migrated file to backups and remove the bootstrap
+  password from the deployed environment.
 - Keep authorization separate from transport encryption.
 - Keep PostgreSQL off the public network.
 - Run the application process as a non-root user; root is allowed only in the

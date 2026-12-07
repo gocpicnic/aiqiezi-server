@@ -490,7 +490,7 @@ Implement:
 - PostgreSQL `clients` rows for the EndpointId whitelist;
 - transactional password changes, resets, and enrollment;
 - one-time import of a legacy `keys/auth.json` into PostgreSQL, then rename it
-  to `auth.json.migrated`;
+  to `auth.json.migrated` and archive it outside the keys directory;
 - keep only `keys/secret_key.bin` as protected auth-related key material.
 
 Startup rules:

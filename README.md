@@ -474,8 +474,10 @@ together; media bytes remain in the content-addressed media tree.
 On the first startup after upgrading from file-backed auth,
 `keys/auth.json` is imported into PostgreSQL and renamed to
 `auth.json.migrated`. Back up both the database and the old auth file before
-the upgrade. A rollback requires restoring the database backup and renaming
-the file back before starting the old image.
+the upgrade. After verification, move `auth.json.migrated` to the backups
+directory and remove `AIQIEZI_BOOTSTRAP_PASSWORD` from the deployed
+`compose.yaml`. A rollback requires restoring the database backup and renaming
+the archived file back before starting the old image.
 
 Runtime-only files:
 
