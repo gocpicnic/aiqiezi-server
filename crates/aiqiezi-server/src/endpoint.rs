@@ -224,12 +224,8 @@ pub async fn start(
     db: Database,
     media: MediaStore,
 ) -> anyhow::Result<RunningEndpoint> {
-    let auth = AuthState::load_or_initialize(
-        db.clone(),
-        &config.keys_dir,
-        config.bootstrap_password.as_deref(),
-    )
-    .await?;
+    let auth =
+        AuthState::load_or_initialize(db.clone(), config.bootstrap_password.as_deref()).await?;
     let key = load_or_create_key(config)?;
     let endpoint = bind_endpoint(config, key, AuthHooks::new(auth.clone())).await?;
     info!("NODE ID: {}", endpoint.id());

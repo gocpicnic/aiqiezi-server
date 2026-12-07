@@ -58,57 +58,6 @@ impl Database {
             .context("server auth state disappeared during initialization")
     }
 
-    /// Import a legacy `auth.json` only when no PostgreSQL auth row exists.
-    pub async fn import_legacy_server_auth(
-        &self,
-        password_hash: &str,
-        must_change_password: bool,
-        clients: &[[u8; 32]],
-    ) -> anyhow::Result<bool> {
-        let mut transaction = self
-            .pool
-            .begin()
-            .await
-            .context("begin legacy auth import")?;
-        let inserted = sqlx::query_scalar::<_, bool>(
-            "insert into server_auth (singleton, password_hash, must_change_password)
-             values (true, $1, $2)
-             on conflict (singleton) do nothing
-             returning true",
-        )
-        .bind(password_hash)
-        .bind(must_change_password)
-        .fetch_optional(&mut *transaction)
-        .await
-        .context("insert imported server auth state")?;
-
-        if inserted.is_none() {
-            transaction
-                .rollback()
-                .await
-                .context("rollback redundant legacy auth import")?;
-            return Ok(false);
-        }
-
-        for endpoint_id in clients {
-            sqlx::query(
-                "insert into clients (endpoint_id)
-                 values ($1)
-                 on conflict (endpoint_id) do nothing",
-            )
-            .bind(endpoint_id.as_slice())
-            .execute(&mut *transaction)
-            .await
-            .context("import legacy client")?;
-        }
-
-        transaction
-            .commit()
-            .await
-            .context("commit legacy auth import")?;
-        Ok(true)
-    }
-
     pub async fn enabled_client_endpoint_ids(&self) -> anyhow::Result<Vec<[u8; 32]>> {
         let rows = sqlx::query_scalar::<_, Vec<u8>>(
             "select endpoint_id from clients where enabled order by endpoint_id",
@@ -258,13 +207,6 @@ mod tests {
         assert!(initialized.must_change_password);
         assert_eq!(initialized.revision, 0);
         assert!(db.server_auth_exists().await.unwrap());
-
-        let clients = [[1_u8; 32], [2_u8; 32]];
-        let imported = db
-            .import_legacy_server_auth("$argon2id$ignored", false, &clients)
-            .await
-            .unwrap();
-        assert!(!imported);
         assert_eq!(
             db.enabled_client_endpoint_ids().await.unwrap(),
             Vec::<[u8; 32]>::new()
@@ -275,10 +217,9 @@ mod tests {
     #[ignore = "requires PostgreSQL; run `make test-db`"]
     async fn password_change_clears_clients_and_enrolls_caller(pool: PgPool) {
         let db = Database::from_pool(pool);
-        assert!(db
-            .import_legacy_server_auth("old-hash", false, &[[1_u8; 32], [2_u8; 32]])
-            .await
-            .unwrap());
+        db.initialize_server_auth("old-hash", false).await.unwrap();
+        db.upsert_client(&[1_u8; 32], None).await.unwrap();
+        db.upsert_client(&[2_u8; 32], None).await.unwrap();
 
         let caller = [9_u8; 32];
         let revision = db
@@ -294,30 +235,6 @@ mod tests {
         let record = db.load_server_auth().await.unwrap().unwrap();
         assert_eq!(record.password_hash, "new-hash");
         assert!(!record.must_change_password);
-    }
-
-    #[sqlx::test(migrations = "../../migrations")]
-    #[ignore = "requires PostgreSQL; run `make test-db`"]
-    async fn legacy_clients_are_imported_only_once(pool: PgPool) {
-        let db = Database::from_pool(pool);
-        let clients = [[1_u8; 32], [2_u8; 32]];
-        assert!(db
-            .import_legacy_server_auth("legacy-hash", true, &clients)
-            .await
-            .unwrap());
-        assert_eq!(
-            db.enabled_client_endpoint_ids().await.unwrap(),
-            vec![[1_u8; 32], [2_u8; 32]]
-        );
-
-        assert!(!db
-            .import_legacy_server_auth("other-hash", false, &[[3_u8; 32]])
-            .await
-            .unwrap());
-        assert_eq!(
-            db.enabled_client_endpoint_ids().await.unwrap(),
-            vec![[1_u8; 32], [2_u8; 32]]
-        );
     }
 
     #[sqlx::test(migrations = "../../migrations")]

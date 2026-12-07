@@ -7,8 +7,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::fs;
-use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -17,13 +15,11 @@ use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, Salt
 use argon2::Argon2;
 use iroh::EndpointId;
 use rand::rngs::OsRng;
-use serde::Deserialize;
 use tracing::{info, warn};
 
 use crate::db::auth::ServerAuthRecord;
 use crate::db::Database;
 
-const LEGACY_AUTH_FILE: &str = "auth.json";
 const PASSWORD_MIN_LEN: usize = 8;
 pub(crate) const PASSWORD_MAX_LEN: usize = 128;
 pub(crate) const MAX_LOGIN_FAILURES: u32 = 5;
@@ -32,14 +28,6 @@ pub(crate) const BOOTSTRAP_TEST_PASSWORD: &str = "ChangeMe-123!";
 const LOGIN_LOCKOUT: Duration = Duration::from_secs(30);
 const LOGIN_FAILURE_WINDOW: Duration = Duration::from_secs(15 * 60);
 const LOGIN_FAILURE_MAP_LIMIT: usize = 1024;
-
-#[derive(Clone, Deserialize)]
-struct LegacyAuthFile {
-    password_hash: String,
-    must_change_password: bool,
-    #[serde(default)]
-    clients: Vec<String>,
-}
 
 #[derive(Clone)]
 struct AuthData {
@@ -74,31 +62,6 @@ impl AuthData {
             revision,
         })
     }
-
-    fn from_legacy_file(file: LegacyAuthFile) -> anyhow::Result<Self> {
-        if PasswordHash::new(&file.password_hash).is_err() {
-            bail!("legacy auth file contains an invalid password hash");
-        }
-
-        let mut clients = HashSet::new();
-        for value in file.clients {
-            match value.parse::<EndpointId>() {
-                Ok(endpoint_id) => {
-                    clients.insert(endpoint_id);
-                }
-                Err(error) => {
-                    warn!("ignoring invalid client EndpointId in legacy auth file: {error}");
-                }
-            }
-        }
-
-        Ok(Self {
-            password_hash: file.password_hash,
-            must_change_password: file.must_change_password,
-            clients,
-            revision: 0,
-        })
-    }
 }
 
 impl fmt::Debug for AuthState {
@@ -128,17 +91,9 @@ pub struct AuthState {
 impl AuthState {
     pub async fn load_or_initialize(
         db: Database,
-        legacy_keys_dir: &Path,
         bootstrap_password: Option<&str>,
     ) -> anyhow::Result<Self> {
-        let legacy_path = legacy_auth_path(legacy_keys_dir);
         let data = if let Some(record) = db.load_server_auth().await? {
-            if legacy_path.exists() {
-                warn!(
-                    "legacy auth file {} is ignored because PostgreSQL already has auth state",
-                    legacy_path.display()
-                );
-            }
             if bootstrap_password.is_some() {
                 warn!(
                     "AIQIEZI_BOOTSTRAP_PASSWORD is set but PostgreSQL already has auth state; ignoring the bootstrap password"
@@ -146,38 +101,6 @@ impl AuthState {
             }
             let clients = load_client_set(&db).await?;
             AuthData::from_record(record, clients)?
-        } else if legacy_path.exists() {
-            ensure_private_file(&legacy_path)?;
-            let legacy = AuthData::from_legacy_file(read_legacy_auth_file(&legacy_path)?)?;
-            let client_bytes = legacy
-                .clients
-                .iter()
-                .map(|endpoint_id| *endpoint_id.as_bytes())
-                .collect::<Vec<[u8; 32]>>();
-            let imported = db
-                .import_legacy_server_auth(
-                    &legacy.password_hash,
-                    legacy.must_change_password,
-                    &client_bytes,
-                )
-                .await?;
-            if imported {
-                info!(
-                    clients = legacy.clients.len(),
-                    "legacy auth file imported into PostgreSQL"
-                );
-                if let Err(error) = archive_legacy_auth(&legacy_path) {
-                    warn!("legacy auth file imported but could not be archived: {error:#}");
-                }
-                legacy
-            } else {
-                let record = db
-                    .load_server_auth()
-                    .await?
-                    .context("server auth state disappeared during legacy import")?;
-                let clients = load_client_set(&db).await?;
-                AuthData::from_record(record, clients)?
-            }
         } else {
             let password = bootstrap_password.ok_or_else(|| {
                 anyhow::anyhow!(
@@ -498,28 +421,6 @@ pub fn validate_password_strength(password: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn legacy_auth_path(keys_dir: &Path) -> PathBuf {
-    keys_dir.join(LEGACY_AUTH_FILE)
-}
-
-fn read_legacy_auth_file(path: &Path) -> anyhow::Result<LegacyAuthFile> {
-    let contents = fs::read_to_string(path)
-        .with_context(|| format!("read legacy auth state {}", path.display()))?;
-    serde_json::from_str(&contents)
-        .with_context(|| format!("parse legacy auth state {}", path.display()))
-}
-
-fn archive_legacy_auth(path: &Path) -> anyhow::Result<()> {
-    let archived = path.with_file_name("auth.json.migrated");
-    fs::rename(path, &archived).with_context(|| {
-        format!(
-            "rename legacy auth state {} to {}",
-            path.display(),
-            archived.display()
-        )
-    })
-}
-
 async fn load_client_set(db: &Database) -> anyhow::Result<HashSet<EndpointId>> {
     let mut clients = HashSet::new();
     for bytes in db.enabled_client_endpoint_ids().await? {
@@ -528,16 +429,6 @@ async fn load_client_set(db: &Database) -> anyhow::Result<HashSet<EndpointId>> {
         clients.insert(endpoint_id);
     }
     Ok(clients)
-}
-
-fn ensure_private_file(path: &Path) -> anyhow::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-            .with_context(|| format!("set permissions on {}", path.display()))?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -645,42 +536,6 @@ mod tests {
         assert!(state.login_retry_after(&caller).is_some());
         state.clear_login_failures(&caller);
         assert!(state.login_retry_after(&caller).is_none());
-    }
-
-    #[sqlx::test(migrations = "../../migrations")]
-    #[ignore = "requires PostgreSQL; run `make test-db`"]
-    async fn legacy_auth_file_is_imported_into_postgres(pool: PgPool) {
-        let db = Database::from_pool(pool);
-        let dir = tempfile::tempdir().unwrap();
-        let keys = dir.path().join("keys");
-        std::fs::create_dir_all(&keys).unwrap();
-
-        let caller = endpoint_id();
-        let password_hash = hash_password(BOOTSTRAP).unwrap();
-        let legacy = serde_json::json!({
-            "password_hash": password_hash,
-            "must_change_password": true,
-            "clients": [caller.to_string()],
-        });
-        std::fs::write(keys.join("auth.json"), serde_json::to_vec(&legacy).unwrap()).unwrap();
-
-        let state = AuthState::load_or_initialize(db.clone(), &keys, None)
-            .await
-            .unwrap();
-        assert_eq!(state.client_count(), 1);
-        assert!(state.is_client_allowed(&caller));
-        assert!(!keys.join("auth.json").exists());
-        assert!(keys.join("auth.json.migrated").exists());
-
-        let record = db.load_server_auth().await.unwrap().unwrap();
-        assert!(verify_password_hash(&record.password_hash, BOOTSTRAP));
-        assert!(record.must_change_password);
-
-        let reloaded = AuthState::load_or_initialize(db, &keys, None)
-            .await
-            .unwrap();
-        assert_eq!(reloaded.client_count(), 1);
-        assert!(reloaded.is_client_allowed(&caller));
     }
 
     #[sqlx::test(migrations = "../../migrations")]

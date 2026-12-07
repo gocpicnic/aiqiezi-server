@@ -471,13 +471,10 @@ the bind mount has the expected owner and permissions.
 PostgreSQL stores metadata only. Back up PostgreSQL and `keys/secret_key.bin`
 together; media bytes remain in the content-addressed media tree.
 
-On the first startup after upgrading from file-backed auth,
-`keys/auth.json` is imported into PostgreSQL and renamed to
-`auth.json.migrated`. Back up both the database and the old auth file before
-the upgrade. After verification, move `auth.json.migrated` to the backups
-directory and remove `AIQIEZI_BOOTSTRAP_PASSWORD` from the deployed
-`compose.yaml`. A rollback requires restoring the database backup and renaming
-the archived file back before starting the old image.
+File-backed `keys/auth.json` is no longer imported. If upgrading from a
+release that used it, migrate with the previous release first; otherwise use the
+bootstrap password and re-enroll clients. Back up PostgreSQL before any auth
+migration or rollback.
 
 Runtime-only files:
 
@@ -531,7 +528,7 @@ the binary. Check it with:
 
 ```bash
 make version
-# aiqiezi-server 0.11.0 (build 20261207073635)
+# aiqiezi-server 0.12.0 (build <YYYYMMDDHHMMSS>)
 ```
 
 Run the daemon manually:
@@ -570,8 +567,8 @@ The build reads the manual semantic version from Cargo metadata and adds the
 UTC build timestamp, for example:
 
 ```text
-ghcr.io/gocpicnic/aiqiezi-server:v0.11.0
-ghcr.io/gocpicnic/aiqiezi-server:v0.11.0-20261207073635
+ghcr.io/gocpicnic/aiqiezi-server:v0.12.0
+ghcr.io/gocpicnic/aiqiezi-server:v0.12.0-<YYYYMMDDHHMMSS>
 ```
 
 The build also tags the same image as:

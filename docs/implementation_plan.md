@@ -489,15 +489,13 @@ Implement:
   revision, and timestamps;
 - PostgreSQL `clients` rows for the EndpointId whitelist;
 - transactional password changes, resets, and enrollment;
-- one-time import of a legacy `keys/auth.json` into PostgreSQL, then rename it
-  to `auth.json.migrated` and archive it outside the keys directory;
-- keep only `keys/secret_key.bin` as protected auth-related key material.
+- keep only `keys/secret_key.bin` as protected auth-related key material;
+- do not read or recreate file-backed `keys/auth.json`.
 
 Startup rules:
 
 - if a PostgreSQL auth row exists, load it and ignore the bootstrap env value;
-- if no row exists and a legacy `auth.json` exists, import it once;
-- if neither exists, require `AIQIEZI_BOOTSTRAP_PASSWORD`;
+- if no row exists, require `AIQIEZI_BOOTSTRAP_PASSWORD`;
 - validate the bootstrap password strength before hashing;
 - persist the hash and set the must-change state;
 - fail startup clearly when no auth state can be loaded or created.
@@ -507,7 +505,6 @@ Tests:
 - missing database auth and missing env fails;
 - weak bootstrap password fails;
 - valid bootstrap creates a hash and must-change state;
-- legacy auth file import is idempotent;
 - password changes clear clients and enroll the caller;
 - whitelist persistence round-trip.
 
@@ -636,8 +633,7 @@ create index clients_enabled_idx on clients(enabled);
 
 Do not create users, auth sessions, or login-token tables. The bootstrap
 password hash and client whitelist are stored in the `server_auth` and `clients`
-tables. A legacy `auth.json` is imported once and then ignored; it is never
-recreated.
+tables. File-backed `auth.json` is not read and must not be recreated.
 
 ### Step 2.4 — Domain schema
 
