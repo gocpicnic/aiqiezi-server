@@ -15,7 +15,7 @@ use rand::seq::SliceRandom;
 use tokio::task::JoinSet;
 use tracing::{info, warn};
 
-use super::DownloadContext;
+use super::manager::DownloadContext;
 use crate::db::assets::AssetRecord;
 use crate::db::Database;
 

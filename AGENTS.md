@@ -253,9 +253,9 @@ create index clients_enabled_idx on clients(enabled);
 - Batch successful completion updates (128 rows or every 5 seconds) into one
   PostgreSQL transaction. Keep failure updates per asset so each asset keeps
   its own backoff.
-- Keep the download manager split by responsibility: `queue.rs` claims work,
-  `worker.rs` transfers and retries one asset, `completion.rs` writes batched
-  completion updates, and `mod.rs` only orchestrates the run loop.
+- Keep `downloads/mod.rs` as an index only. `manager.rs` owns the run loop and
+  shared context, `queue.rs` claims work, `worker.rs` transfers and retries one
+  asset, and `completion.rs` writes batched completion updates.
 - One JSON `import` request handles one file or one folder. The client walks
   directories and sends folders in pre-order before their files.
 - Import is asynchronous. The server inserts or re-queues PostgreSQL metadata
