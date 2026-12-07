@@ -1,6 +1,6 @@
 [package]
 name = "aiqiezi-server"
-version = "0.10.4"
+version = "0.10.5"
 edition = "2021"
 license = "AGPL-3.0"
 description = "Single-backend photo and video archive server"
