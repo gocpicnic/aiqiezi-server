@@ -316,7 +316,19 @@ create index clients_enabled_idx on clients(enabled);
 
 - Use an `iroh-blobs` `FsStore` rooted at `AIQIEZI_DATA_DIR/media`.
 - The resulting layout is content-addressed, for example
-  `media/data/<hash>.data`.
+  `media/data/<hash>.data` for the flat layout or
+  `media/data/ab/cd/<hash>.data` for depth 2.
+- Use the pinned `gocpicnic/iroh-blobs` fork; do not replace it with the
+  upstream crate without checking the sharded store API.
+- `AIQIEZI_MEDIA_SHARD_DEPTH` selects the layout. The default is `0` (flat);
+  the maximum is `16`. The value must match the on-disk layout. Keep `0` for
+  an existing flat store; a new empty store may start at `2`. Changing the
+  depth on a non-empty store requires the fork's `shard-migrate` tool with the
+  daemon stopped.
+- Sharding is a local path layout only. The wire protocol, BAO format, tags,
+  and PostgreSQL metadata do not change. Clients remain on the flat layout.
+- Deep diagnostics ignore the implicit empty blob unless a persistent
+  `blob:` tag references it.
 - Verify every imported file against its content hash and size.
 - Preserve originals. The server never decodes or transcodes media and
   never generates thumbnails or previews. Clients generate local thumbnails

@@ -300,6 +300,10 @@ docker compose up -d aiqiezi-server
 `aiqiezi-server migrate-status` reports applied and pending versions without
 changing the database.
 
+0.13.0 uses a four-file schema baseline. A 0.12.0 database is not compatible
+with it; recreate the database (and reimport media) instead of editing an
+already-applied migration.
+
 ## Import
 
 The client command is `aiqiezi import <path>` and accepts either a file or a
@@ -454,24 +458,45 @@ Production data lives outside the repository, beside the deployed
 /mnt/data/aiqiezi-server/   # example deployment directory
 ├── compose.yaml
 ├── postgres/           # PostgreSQL data directory
-├── media/
-├── keys/
-│   └── secret_key.bin  # server identity; auth state is in PostgreSQL
-├── config/
-├── backups/
-└── logs/
+├── data/               # AIQIEZI_DATA_DIR
+│   ├── keys/
+│   │   └── secret_key.bin  # server identity; auth state is in PostgreSQL
+│   ├── media/
+│   │   ├── blobs.db
+│   │   ├── data/       # content-addressed blob files
+│   │   └── temp/       # transient import staging
+│   ├── config/
+│   └── logs/
+├── run/                # local control socket and instance lock
+└── backups/
 ```
 
-The Compose file uses relative paths (`./media`, `./keys`, `./config`,
-`./logs`, `./postgres`), so the data directories stay beside `compose.yaml`
-regardless of the deployment path. `/mnt/data/aiqiezi-server` is the example
-used by the manual deployment. Create `./logs` before starting the server so
-the bind mount has the expected owner and permissions.
+The Compose file uses relative paths (`./data`, `./run`, `./postgres`), so the
+data directories stay beside `compose.yaml` regardless of the deployment path.
+`/mnt/data/aiqiezi-server` is the example used by the manual deployment. The
+container entrypoint creates the `data/` subdirectories and the runtime
+directory on first start; no manual directory creation is required.
 
-PostgreSQL stores metadata only. Back up PostgreSQL and `keys/secret_key.bin`
-together; media bytes remain in the content-addressed media tree.
+The server uses the aiqiezi `iroh-blobs` fork. `AIQIEZI_MEDIA_SHARD_DEPTH`
+selects the optional directory layout under `data/media/data`:
 
-File-backed `keys/auth.json` is no longer imported. If upgrading from a
+```text
+AIQIEZI_MEDIA_SHARD_DEPTH=0 (default)   data/media/data/<hash>.data
+AIQIEZI_MEDIA_SHARD_DEPTH=2             data/media/data/ab/cd/<hash>.data
+```
+
+The depth must match the on-disk layout. Keep `0` for an existing flat store.
+A new empty store may start with `2`. To migrate an existing store, stop the
+daemon, back it up, run the fork's `shard-migrate` example with the target
+depth, then start the server with the same depth. PostgreSQL metadata does not
+change. Sharding is a local path layout only; clients keep the flat layout and
+the wire protocol is unchanged.
+
+PostgreSQL stores metadata only. Back up PostgreSQL and
+`data/keys/secret_key.bin` together; media bytes remain in the content-addressed
+media tree.
+
+File-backed `data/keys/auth.json` is no longer imported. If upgrading from a
 release that used it, migrate with the previous release first; otherwise use the
 bootstrap password and re-enroll clients. Back up PostgreSQL before any auth
 migration or rollback.
