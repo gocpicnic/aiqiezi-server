@@ -123,7 +123,7 @@ pub(super) async fn handle(
 #[cfg(test)]
 mod tests {
     use super::handle;
-    use crate::db::Database;
+    use crate::db::{Database, MIGRATOR};
     use crate::json_handler::test_support::state;
     use crate::json_handler::JsonState;
     use crate::media::MediaStore;
@@ -153,7 +153,10 @@ mod tests {
         assert_eq!(data["checks"]["database"], "ok");
         assert_eq!(data["checks"]["migrations"], "current");
         assert_eq!(data["database"]["status"], "ok");
-        assert_eq!(data["database"]["migrations"]["applied"], 5);
+        assert_eq!(
+            data["database"]["migrations"]["applied"].as_u64(),
+            Some(MIGRATOR.iter().count() as u64)
+        );
         assert_eq!(data["database"]["migrations"]["pending"], 0);
         assert_eq!(data["media"]["status"], "ok");
         assert_eq!(data["assets"]["total"], 0);
