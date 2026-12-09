@@ -27,6 +27,7 @@ pub struct Config {
     pub bind_addr: Option<SocketAddr>,
     pub log_level: String,
     pub download_concurrency: usize,
+    pub media_shard_depth: u8,
     pub bootstrap_password: Option<String>,
 }
 
@@ -46,6 +47,7 @@ impl fmt::Debug for Config {
             .field("bind_addr", &self.bind_addr)
             .field("log_level", &self.log_level)
             .field("download_concurrency", &self.download_concurrency)
+            .field("media_shard_depth", &self.media_shard_depth)
             .field(
                 "bootstrap_password",
                 &self.bootstrap_password.as_ref().map(|_| "<redacted>"),
@@ -60,6 +62,16 @@ pub const DEFAULT_DOWNLOAD_CONCURRENCY: usize = 8;
 /// Upper bound for `AIQIEZI_DOWNLOAD_CONCURRENCY`.
 pub const MAX_DOWNLOAD_CONCURRENCY: usize = 64;
 
+/// Default number of directory levels for media blob sharding.
+///
+/// Zero keeps the historical flat layout:
+/// `media/data/<hash>.data`. A value of `2` uses
+/// `media/data/ab/cd/<hash>.data`.
+pub const DEFAULT_MEDIA_SHARD_DEPTH: u8 = 0;
+
+/// Upper bound for `AIQIEZI_MEDIA_SHARD_DEPTH`.
+pub const MAX_MEDIA_SHARD_DEPTH: u8 = 16;
+
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ConfigError {
     #[error("missing required environment variable {0}")]
@@ -70,6 +82,9 @@ pub enum ConfigError {
 
     #[error("invalid value for AIQIEZI_BIND_ADDR: {0}")]
     InvalidBindAddr(String),
+
+    #[error("invalid value for AIQIEZI_MEDIA_SHARD_DEPTH: {0}; expected 0..=16")]
+    InvalidMediaShardDepth(String),
 
     #[error("AIQIEZI_DATABASE_URL must start with postgres:// or postgresql://")]
     InvalidDatabaseUrl,
@@ -125,6 +140,10 @@ impl Config {
             optional_nonempty(&vars, "AIQIEZI_DOWNLOAD_CONCURRENCY").as_deref(),
         );
 
+        let media_shard_depth = parse_media_shard_depth(
+            optional_nonempty(&vars, "AIQIEZI_MEDIA_SHARD_DEPTH").as_deref(),
+        )?;
+
         Ok(Self {
             keys_dir: data_dir.join("keys"),
             media_dir: data_dir.join("media"),
@@ -139,6 +158,7 @@ impl Config {
             bind_addr,
             log_level,
             download_concurrency,
+            media_shard_depth,
             bootstrap_password: optional_nonempty(&vars, "AIQIEZI_BOOTSTRAP_PASSWORD"),
         })
     }
@@ -185,6 +205,20 @@ fn parse_download_concurrency(value: Option<&str>) -> usize {
         Ok(0) | Err(_) => DEFAULT_DOWNLOAD_CONCURRENCY,
         Ok(value) => value.min(MAX_DOWNLOAD_CONCURRENCY),
     }
+}
+
+fn parse_media_shard_depth(value: Option<&str>) -> Result<u8, ConfigError> {
+    let Some(value) = value else {
+        return Ok(DEFAULT_MEDIA_SHARD_DEPTH);
+    };
+    let depth = value
+        .trim()
+        .parse::<u8>()
+        .map_err(|_| ConfigError::InvalidMediaShardDepth(value.to_string()))?;
+    if depth > MAX_MEDIA_SHARD_DEPTH {
+        return Err(ConfigError::InvalidMediaShardDepth(value.to_string()));
+    }
+    Ok(depth)
 }
 
 #[cfg(test)]
@@ -234,6 +268,7 @@ mod tests {
         assert_eq!(config.bind_addr, None);
         assert_eq!(config.log_level, "info");
         assert_eq!(config.download_concurrency, 8);
+        assert_eq!(config.media_shard_depth, 0);
         assert_eq!(config.bootstrap_password, None);
     }
 
@@ -247,6 +282,22 @@ mod tests {
         assert_eq!(super::parse_download_concurrency(Some("-1")), 8);
         assert_eq!(super::parse_download_concurrency(Some("999")), 64);
         assert_eq!(super::parse_download_concurrency(Some("invalid")), 8);
+    }
+
+    #[test]
+    fn parses_media_shard_depth() {
+        assert_eq!(super::parse_media_shard_depth(None).unwrap(), 0);
+        assert_eq!(super::parse_media_shard_depth(Some("0")).unwrap(), 0);
+        assert_eq!(super::parse_media_shard_depth(Some(" 2 ")).unwrap(), 2);
+        assert_eq!(super::parse_media_shard_depth(Some("16")).unwrap(), 16);
+        assert_eq!(
+            super::parse_media_shard_depth(Some("17")).unwrap_err(),
+            ConfigError::InvalidMediaShardDepth("17".to_string())
+        );
+        assert_eq!(
+            super::parse_media_shard_depth(Some("two")).unwrap_err(),
+            ConfigError::InvalidMediaShardDepth("two".to_string())
+        );
     }
 
     #[test]
@@ -282,6 +333,7 @@ mod tests {
             ),
             ("AIQIEZI_LOG_LEVEL".to_string(), "debug".to_string()),
             ("AIQIEZI_DOWNLOAD_CONCURRENCY".to_string(), "16".to_string()),
+            ("AIQIEZI_MEDIA_SHARD_DEPTH".to_string(), "2".to_string()),
             (
                 "AIQIEZI_BOOTSTRAP_PASSWORD".to_string(),
                 "ChangeMe-123!".to_string(),
@@ -301,6 +353,7 @@ mod tests {
         assert_eq!(config.runtime_dir, PathBuf::from("/tmp/aiqiezi-runtime"));
         assert_eq!(config.log_level, "debug");
         assert_eq!(config.download_concurrency, 16);
+        assert_eq!(config.media_shard_depth, 2);
         assert_eq!(config.bootstrap_password.as_deref(), Some("ChangeMe-123!"));
     }
 
@@ -315,6 +368,7 @@ mod tests {
             ("AIQIEZI_RUNTIME_DIR".to_string(), "".to_string()),
             ("AIQIEZI_LOG_LEVEL".to_string(), "".to_string()),
             ("AIQIEZI_DOWNLOAD_CONCURRENCY".to_string(), "".to_string()),
+            ("AIQIEZI_MEDIA_SHARD_DEPTH".to_string(), "".to_string()),
             ("AIQIEZI_BOOTSTRAP_PASSWORD".to_string(), "".to_string()),
         ]);
 
@@ -327,6 +381,7 @@ mod tests {
         assert_eq!(config.runtime_dir, PathBuf::from("/run/aiqiezi"));
         assert_eq!(config.log_level, "info");
         assert_eq!(config.download_concurrency, 8);
+        assert_eq!(config.media_shard_depth, 0);
         assert_eq!(config.bootstrap_password, None);
     }
 

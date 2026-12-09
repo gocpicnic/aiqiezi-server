@@ -13,6 +13,7 @@ use iroh_blobs::api::blobs::BlobStatus;
 use iroh_blobs::api::downloader::Downloader;
 use iroh_blobs::api::tags::TagInfo;
 use iroh_blobs::api::Store;
+use iroh_blobs::store::fs::options::Options;
 use iroh_blobs::store::fs::FsStore;
 use iroh_blobs::{BlobsProtocol, Hash, HashAndFormat};
 use n0_future::StreamExt;
@@ -41,10 +42,22 @@ impl MediaHealth {
 }
 
 impl MediaStore {
+    /// Load the media store with the flat layout.
+    #[cfg(test)]
     pub async fn load(media_dir: &Path) -> anyhow::Result<Self> {
+        Self::load_with_shard_depth(media_dir, 0).await
+    }
+
+    /// Load the media store with an explicit blob shard depth.
+    ///
+    /// Depth `0` is the historical flat layout. Depth `2` stores blobs at
+    /// `media/data/ab/cd/<hash>.data`. The depth must match the on-disk
+    /// layout; use the same value that was used for migration.
+    pub async fn load_with_shard_depth(media_dir: &Path, shard_depth: u8) -> anyhow::Result<Self> {
         std::fs::create_dir_all(media_dir)
             .with_context(|| format!("create media directory {}", media_dir.display()))?;
-        let fs = FsStore::load(media_dir)
+        let options = Options::new_sharded(media_dir, shard_depth);
+        let fs = FsStore::load_with_opts(media_dir.join("blobs.db"), options)
             .await
             .context("load media blob store")?;
         let store: Store = (*fs).clone();
@@ -213,6 +226,30 @@ mod tests {
             .await
             .unwrap()
             .is_some());
+    }
+
+    #[tokio::test]
+    async fn sharded_store_writes_blob_under_shard_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        let media = MediaStore::load_with_shard_depth(dir.path(), 2)
+            .await
+            .unwrap();
+        let data = vec![7u8; 64 * 1024];
+        let tag = media.store.blobs().add_slice(&data).await.unwrap();
+        media.ensure_tag(tag.hash).await.unwrap();
+
+        let hex = tag.hash.to_hex().to_string();
+        let expected = dir
+            .path()
+            .join("data")
+            .join(&hex[0..2])
+            .join(&hex[2..4])
+            .join(format!("{hex}.data"));
+        assert!(expected.exists(), "sharded blob file was not created");
+        assert_eq!(
+            media.complete_size(tag.hash).await.unwrap(),
+            Some(data.len() as u64)
+        );
     }
 
     #[tokio::test]

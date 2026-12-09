@@ -32,14 +32,20 @@ pub async fn run(config: &Config) -> anyhow::Result<()> {
         return Err(error);
     }
 
-    let media = match MediaStore::load(&config.media_dir).await {
+    let media = match MediaStore::load_with_shard_depth(&config.media_dir, config.media_shard_depth)
+        .await
+    {
         Ok(media) => media,
         Err(error) => {
             db.close().await;
             return Err(error);
         }
     };
-    info!(media_dir = %config.media_dir.display(), "media store loaded");
+    info!(
+        media_dir = %config.media_dir.display(),
+        shard_depth = config.media_shard_depth,
+        "media store loaded"
+    );
 
     let shutdown = Shutdown::new();
     let running_endpoint = match endpoint::start(config, db.clone(), media.clone()).await {

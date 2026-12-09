@@ -449,6 +449,7 @@ mod tests {
             bind_addr: None,
             log_level: "info".to_string(),
             download_concurrency: crate::config::DEFAULT_DOWNLOAD_CONCURRENCY,
+            media_shard_depth: crate::config::DEFAULT_MEDIA_SHARD_DEPTH,
             bootstrap_password: None,
         }
     }

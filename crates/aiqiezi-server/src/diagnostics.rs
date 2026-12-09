@@ -169,7 +169,12 @@ pub async fn collect(
     }
 
     let stored_hashes = media.stored_blob_hashes().await?;
-    let stored_hashes = hashes(&stored_hashes);
+    let mut stored_hashes = hashes(&stored_hashes);
+    // iroh-blobs lists the implicit empty blob even when no asset references
+    // it. Ignore it unless a persistent blob tag protects it.
+    if !blob_tag_hashes.contains(&hash_key(Hash::EMPTY)) {
+        stored_hashes.remove(&hash_key(Hash::EMPTY));
+    }
 
     let mut probe_hashes = stored_hashes.clone();
     probe_hashes.extend(tag_hashes.iter().copied());
