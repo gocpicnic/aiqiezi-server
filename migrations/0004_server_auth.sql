@@ -1,4 +1,4 @@
--- migrations/0003_server_auth.sql
+-- migrations/0004_server_auth.sql
 -- Copyright 2026 aiqiezi. All rights reserved.
 -- Use of this source code is governed by the AGPL-3.0
 -- license that can be found in the LICENSE file.

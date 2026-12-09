@@ -32,31 +32,3 @@ create table assets (
 create index assets_download_queue_idx
 on assets (next_attempt_at)
 where storage_status in ('pending', 'failed', 'missing');
-
-create table vfs_nodes (
-    id uuid primary key,
-    parent_id uuid references vfs_nodes(id) on delete restrict,
-    name text not null,
-    kind text not null check (kind in ('file', 'folder')),
-    asset_id uuid references assets(id) on delete restrict,
-    source_created_at timestamptz,
-    source_modified_at timestamptz,
-    deleted boolean not null default false,
-    created_at timestamptz not null default now(),
-    updated_at timestamptz not null default now(),
-    constraint vfs_nodes_name_not_empty check (length(name) > 0),
-    constraint vfs_nodes_file_has_asset check (
-        (kind = 'file' and asset_id is not null) or
-        (kind = 'folder' and asset_id is null)
-    )
-);
-
-create unique index vfs_nodes_parent_name_active
-on vfs_nodes (
-    (coalesce(parent_id, '00000000-0000-0000-0000-000000000000'::uuid)),
-    name
-)
-where not deleted;
-
-create index vfs_nodes_parent_id_idx on vfs_nodes(parent_id);
-create index vfs_nodes_asset_id_idx on vfs_nodes(asset_id);
