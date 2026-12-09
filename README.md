@@ -103,9 +103,11 @@ the server filesystem directly.
 - **Instance lock**: prevents two daemons from sharing one data directory.
 
 The server stores originals and metadata only. It does not decode, transcode, or
-generate thumbnails or previews. Clients extract EXIF/dimensions/duration and
-send properties with import; thumbnails are a client-local cache. The server
-image contains no image/video codecs or ffmpeg.
+generate thumbnails or previews. The planned client-side `aiqiezi-media`
+extractor will send EXIF/dimensions/duration and other properties with import;
+the current import carries file-system timestamps and an optional captured
+time. Thumbnails are a client-local cache. The server image contains no
+image/video codecs or ffmpeg.
 
 ## Security model
 
