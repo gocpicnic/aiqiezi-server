@@ -326,7 +326,8 @@ create index clients_enabled_idx on clients(enabled);
   depth on a non-empty store requires the fork's `shard-migrate` tool with the
   daemon stopped.
 - Sharding is a local path layout only. The wire protocol, BAO format, tags,
-  and PostgreSQL metadata do not change. Clients remain on the flat layout.
+  and PostgreSQL metadata do not change. Clients may use flat or sharded local
+  stores; the client store layout is independent of the server's depth.
 - Deep diagnostics ignore the implicit empty blob unless a persistent
   `blob:` tag references it.
 - Verify every imported file against its content hash and size.

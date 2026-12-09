@@ -489,8 +489,8 @@ The depth must match the on-disk layout. Keep `0` for an existing flat store.
 A new empty store may start with `2`. To migrate an existing store, stop the
 daemon, back it up, run the fork's `shard-migrate` example with the target
 depth, then start the server with the same depth. PostgreSQL metadata does not
-change. Sharding is a local path layout only; clients keep the flat layout and
-the wire protocol is unchanged.
+change. Sharding is a local path layout only; clients may use flat or sharded
+local stores and the wire protocol is unchanged.
 
 PostgreSQL stores metadata only. Back up PostgreSQL and
 `data/keys/secret_key.bin` together; media bytes remain in the content-addressed
