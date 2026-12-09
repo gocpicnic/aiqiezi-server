@@ -300,8 +300,9 @@ docker compose up -d aiqiezi-server
 `aiqiezi-server migrate-status` reports applied and pending versions without
 changing the database.
 
-0.13.0 uses a four-file schema baseline. A 0.12.0 database is not compatible
-with it; recreate the database (and reimport media) instead of editing an
+0.13.0 squashed the schema to four files; 0.14.0 adds
+`0005_asset_times.sql`. A 0.12.0 database is not compatible with either
+baseline; recreate the database (and reimport media) instead of editing an
 already-applied migration.
 
 ## Import
@@ -309,9 +310,23 @@ already-applied migration.
 The client command is `aiqiezi import <path>` and accepts either a file or a
 directory. The client imports the file into its local iroh-blobs `FsStore`,
 computes the BLAKE3 hash, creates a persistent `import/<hash>` tag, and sends
-the content hash, VFS path, size, MIME type, and source timestamps to the
-server over `/aiqiezi-json/1`. The client returns as soon as PostgreSQL accepts
-the request; it does not wait for the blob transfer.
+the content hash, VFS path, size, MIME type, source timestamps, and optional
+captured time to the server over `/aiqiezi-json/1`. The client returns as soon
+as PostgreSQL accepts the request; it does not wait for the blob transfer.
+
+The asset stores canonical times for the content hash:
+
+```text
+captured_at          EXIF/video capture time, when the client extracts it
+source_created_at    earliest file-system creation time
+source_modified_at   earliest file-system modification time
+search_time          generated fallback: captured -> created -> modified -> import time
+time_source          which fallback was used
+```
+
+VFS nodes store paths only. They do not duplicate file times. Importing the
+same content at another path updates the asset’s canonical times and adds a new
+VFS occurrence; it does not create a second media item.
 
 The server is the iroh-blobs consumer. Its background download manager uses
 `Downloader` against all whitelisted clients. The provider order is the client
@@ -389,9 +404,12 @@ old `aiqiezi-p2p` document-based commands:
 ```text
 vfs-ls      list one folder or describe one file
 vfs-tree    recursively list a folder
-vfs-stat    show one node and its asset metadata
+vfs-stat    show one node and its asset metadata and canonical times
 vfs-count   count folders, files, and total file bytes
 ```
+
+VFS nodes are path-only. File times are canonical asset properties, not
+per-path values; `vfs-stat` reads them from the linked asset.
 
 `vfs-ls` uses a name cursor and a default limit of 200 entries. `vfs-tree`
 defaults to depth 3 and 5000 entries; both limits are configurable. Only active

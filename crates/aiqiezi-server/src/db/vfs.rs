@@ -23,10 +23,13 @@ pub struct VfsEntryRecord {
     pub mime_type: Option<String>,
     pub storage_status: Option<String>,
     pub downloaded_at: Option<DateTime<Utc>>,
+    pub captured_at: Option<DateTime<Utc>>,
+    pub captured_at_source: Option<String>,
+    pub captured_at_offset_minutes: Option<i16>,
     pub source_created_at: Option<DateTime<Utc>>,
     pub source_modified_at: Option<DateTime<Utc>>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub search_time: Option<DateTime<Utc>>,
+    pub time_source: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
@@ -84,8 +87,10 @@ impl Database {
             "select n.id, n.parent_id, n.name, n.kind, n.asset_id,
                     a.content_hash, a.size_bytes, a.mime_type,
                     a.storage_status, a.downloaded_at,
-                    n.source_created_at, n.source_modified_at,
-                    n.created_at, n.updated_at
+                    a.captured_at, a.captured_at_source,
+                    a.captured_at_offset_minutes,
+                    a.source_created_at, a.source_modified_at,
+                    a.search_time, a.time_source
              from vfs_nodes n
              left join assets a on a.id = n.asset_id
              where n.parent_id is not distinct from $1
@@ -110,8 +115,10 @@ impl Database {
             "select n.id, n.parent_id, n.name, n.kind, n.asset_id,
                     a.content_hash, a.size_bytes, a.mime_type,
                     a.storage_status, a.downloaded_at,
-                    n.source_created_at, n.source_modified_at,
-                    n.created_at, n.updated_at
+                    a.captured_at, a.captured_at_source,
+                    a.captured_at_offset_minutes,
+                    a.source_created_at, a.source_modified_at,
+                    a.search_time, a.time_source
              from vfs_nodes n
              left join assets a on a.id = n.asset_id
              where n.parent_id is not distinct from $1
@@ -211,13 +218,9 @@ mod tests {
     #[ignore = "requires PostgreSQL; run `make test-db`"]
     async fn lists_and_counts_a_small_tree(pool: PgPool) {
         let db = Database::from_pool(pool);
-        let root = db
-            .insert_folder(None, "2024", None, None)
-            .await
-            .unwrap()
-            .unwrap();
+        let root = db.insert_folder(None, "2024").await.unwrap().unwrap();
         let trip = db
-            .insert_folder(Some(root.id), "trip", None, None)
+            .insert_folder(Some(root.id), "trip")
             .await
             .unwrap()
             .unwrap();
@@ -226,7 +229,7 @@ mod tests {
             .await
             .unwrap()
             .0;
-        db.insert_file(Some(trip.id), "photo.jpg", asset.id, None, None)
+        db.insert_file(Some(trip.id), "photo.jpg", asset.id)
             .await
             .unwrap()
             .unwrap();
@@ -262,7 +265,7 @@ mod tests {
             .await
             .unwrap()
             .0;
-        db.insert_file(None, "file.bin", asset.id, None, None)
+        db.insert_file(None, "file.bin", asset.id)
             .await
             .unwrap()
             .unwrap();

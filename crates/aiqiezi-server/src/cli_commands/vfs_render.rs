@@ -164,31 +164,43 @@ pub fn format_stat(entry: &VfsEntry) -> String {
             "downloaded at:",
             asset.downloaded_at.as_deref().unwrap_or("-")
         );
+        let _ = writeln!(
+            output,
+            "{:<16} {}",
+            "captured at:",
+            asset.captured_at.as_deref().unwrap_or("-")
+        );
+        let _ = writeln!(
+            output,
+            "{:<16} {}",
+            "captured source:",
+            asset.captured_at_source.as_deref().unwrap_or("-")
+        );
+        let _ = writeln!(
+            output,
+            "{:<16} {}",
+            "source created:",
+            asset.source_created_at.as_deref().unwrap_or("-")
+        );
+        let _ = writeln!(
+            output,
+            "{:<16} {}",
+            "source modified:",
+            asset.source_modified_at.as_deref().unwrap_or("-")
+        );
+        let _ = writeln!(
+            output,
+            "{:<16} {}",
+            "search time:",
+            asset.search_time.as_deref().unwrap_or("-")
+        );
+        let _ = writeln!(
+            output,
+            "{:<16} {}",
+            "time source:",
+            asset.time_source.as_deref().unwrap_or("-")
+        );
     }
-    let _ = writeln!(
-        output,
-        "{:<16} {}",
-        "source created:",
-        entry.source_created_at.as_deref().unwrap_or("-")
-    );
-    let _ = writeln!(
-        output,
-        "{:<16} {}",
-        "source modified:",
-        entry.source_modified_at.as_deref().unwrap_or("-")
-    );
-    let _ = writeln!(
-        output,
-        "{:<16} {}",
-        "created at:",
-        entry.created_at.as_deref().unwrap_or("-")
-    );
-    let _ = writeln!(
-        output,
-        "{:<16} {}",
-        "updated at:",
-        entry.updated_at.as_deref().unwrap_or("-")
-    );
     output
 }
 
@@ -300,12 +312,14 @@ mod tests {
                 mime_type: Some("image/jpeg".to_string()),
                 storage_status: "complete".to_string(),
                 downloaded_at: None,
+                captured_at: None,
+                captured_at_source: None,
+                source_created_at: None,
+                source_modified_at: None,
+                search_time: None,
+                time_source: None,
             }),
             virtual_root: false,
-            source_created_at: None,
-            source_modified_at: None,
-            created_at: None,
-            updated_at: None,
         }
     }
 

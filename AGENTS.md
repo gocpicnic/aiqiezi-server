@@ -279,10 +279,19 @@ create index clients_enabled_idx on clients(enabled);
 - Import may carry optional client-extracted properties (width, height,
   duration, captured_at, camera, orientation). The server stores them as
   metadata and never parses the media. Do not overwrite non-null values with
-  null.
+  null. The current protocol carries `captured_at_ms`, `captured_at_source`,
+  and `captured_at_offset_minutes`; other media properties are planned.
 - Import is asynchronous. The server inserts or re-queues PostgreSQL metadata
   with `storage_status = 'pending'` and returns `queued`; the client does not
   wait for the blob transfer.
+- Asset times are canonical per content hash: `captured_at` from EXIF/video,
+  the earliest non-null `source_created_at`, and the earliest non-null
+  `source_modified_at`. `search_time` is generated as `captured_at ->
+  source_created_at -> source_modified_at -> created_at`; `time_source`
+  records which fallback was used.
+- Update asset times on every accepted file import, including `skip`, but never
+  on `check_only`. VFS nodes store paths only; do not add file timestamps to
+  `vfs_nodes` or VFS entries. `vfs-stat` reads times from the linked asset.
 - The server preflights `assets.storage_status` and the VFS path from
   PostgreSQL. It does not query the blob store on a normal import check.
 - `assets.storage_status` is `pending`, `downloading`, `complete`, `failed`, or

@@ -77,11 +77,20 @@ pub struct VfsNodeRecord {
     pub name: String,
     pub kind: String,
     pub asset_id: Option<Uuid>,
-    pub source_created_at: Option<DateTime<Utc>>,
-    pub source_modified_at: Option<DateTime<Utc>>,
     pub deleted: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct AssetTimesRecord {
+    pub captured_at: Option<DateTime<Utc>>,
+    pub captured_at_source: Option<String>,
+    pub source_created_at: Option<DateTime<Utc>>,
+    pub source_modified_at: Option<DateTime<Utc>>,
+    pub search_time: DateTime<Utc>,
+    pub time_source: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -192,8 +201,7 @@ impl Database {
         name: &str,
     ) -> anyhow::Result<Option<VfsNodeRecord>> {
         sqlx::query_as::<_, VfsNodeRecord>(
-            "select id, parent_id, name, kind, asset_id,
-                    source_created_at, source_modified_at, deleted,
+            "select id, parent_id, name, kind, asset_id, deleted,
                     created_at, updated_at
              from vfs_nodes
              where parent_id is not distinct from $1
@@ -487,25 +495,19 @@ impl Database {
         &self,
         parent_id: Option<Uuid>,
         name: &str,
-        source_created_at: Option<DateTime<Utc>>,
-        source_modified_at: Option<DateTime<Utc>>,
     ) -> anyhow::Result<Option<VfsNodeRecord>> {
         sqlx::query_as::<_, VfsNodeRecord>(
             "insert into vfs_nodes (
-                id, parent_id, name, kind, asset_id,
-                source_created_at, source_modified_at
+                id, parent_id, name, kind, asset_id
              )
-             values ($1, $2, $3, 'folder', null, $4, $5)
+             values ($1, $2, $3, 'folder', null)
              on conflict do nothing
-             returning id, parent_id, name, kind, asset_id,
-                       source_created_at, source_modified_at, deleted,
+             returning id, parent_id, name, kind, asset_id, deleted,
                        created_at, updated_at",
         )
         .bind(Uuid::new_v4())
         .bind(parent_id)
         .bind(name)
-        .bind(source_created_at)
-        .bind(source_modified_at)
         .fetch_optional(&self.pool)
         .await
         .context("insert folder node")
@@ -517,29 +519,88 @@ impl Database {
         parent_id: Option<Uuid>,
         name: &str,
         asset_id: Uuid,
-        source_created_at: Option<DateTime<Utc>>,
-        source_modified_at: Option<DateTime<Utc>>,
     ) -> anyhow::Result<Option<VfsNodeRecord>> {
         sqlx::query_as::<_, VfsNodeRecord>(
             "insert into vfs_nodes (
-                id, parent_id, name, kind, asset_id,
-                source_created_at, source_modified_at
+                id, parent_id, name, kind, asset_id
              )
-             values ($1, $2, $3, 'file', $4, $5, $6)
+             values ($1, $2, $3, 'file', $4)
              on conflict do nothing
-             returning id, parent_id, name, kind, asset_id,
-                       source_created_at, source_modified_at, deleted,
+             returning id, parent_id, name, kind, asset_id, deleted,
                        created_at, updated_at",
         )
         .bind(Uuid::new_v4())
         .bind(parent_id)
         .bind(name)
         .bind(asset_id)
-        .bind(source_created_at)
-        .bind(source_modified_at)
         .fetch_optional(&self.pool)
         .await
         .context("insert file node")
+    }
+
+    /// Update canonical asset times from one import.
+    ///
+    /// Create/modify times keep the earliest known value. Captured time keeps
+    /// the earliest non-null value and its source/offset.
+    pub async fn update_asset_times(
+        &self,
+        content_hash: &[u8],
+        captured_at: Option<DateTime<Utc>>,
+        captured_at_source: Option<&str>,
+        captured_at_offset_minutes: Option<i16>,
+        source_created_at: Option<DateTime<Utc>>,
+        source_modified_at: Option<DateTime<Utc>>,
+    ) -> anyhow::Result<()> {
+        sqlx::query(
+            "update assets
+             set captured_at = case
+                     when $2::timestamptz is null then captured_at
+                     when captured_at is null or $2 < captured_at then $2
+                     else captured_at
+                 end,
+                 captured_at_source = case
+                     when $2::timestamptz is null then captured_at_source
+                     when captured_at is null or $2 <= captured_at then $3
+                     else captured_at_source
+                 end,
+                 captured_at_offset_minutes = case
+                     when $2::timestamptz is null then captured_at_offset_minutes
+                     when captured_at is null or $2 <= captured_at then $4
+                     else captured_at_offset_minutes
+                 end,
+                 source_created_at = least(source_created_at, $5),
+                 source_modified_at = least(source_modified_at, $6)
+             where content_hash = $1",
+        )
+        .bind(content_hash)
+        .bind(captured_at)
+        .bind(captured_at_source)
+        .bind(captured_at_offset_minutes)
+        .bind(source_created_at)
+        .bind(source_modified_at)
+        .execute(&self.pool)
+        .await
+        .context("update asset times")?;
+        Ok(())
+    }
+
+    /// Read the canonical asset times and the derived search time.
+    #[cfg(test)]
+    pub async fn find_asset_times(
+        &self,
+        content_hash: &[u8],
+    ) -> anyhow::Result<Option<AssetTimesRecord>> {
+        sqlx::query_as::<_, AssetTimesRecord>(
+            "select captured_at, captured_at_source,
+                    source_created_at, source_modified_at,
+                    search_time, time_source
+             from assets
+             where content_hash = $1",
+        )
+        .bind(content_hash)
+        .fetch_optional(&self.pool)
+        .await
+        .context("find asset times")
     }
 }
 
@@ -563,11 +624,7 @@ mod tests {
         let db = Database::from_pool(pool);
         let owner = [1_u8; 32];
 
-        let folder = db
-            .insert_folder(None, "2024", None, None)
-            .await
-            .unwrap()
-            .unwrap();
+        let folder = db.insert_folder(None, "2024").await.unwrap().unwrap();
         assert_eq!(folder.kind, "folder");
         assert_eq!(
             db.resolve_folder_path(&["2024".to_string()]).await.unwrap(),
@@ -583,7 +640,7 @@ mod tests {
         assert!(asset.downloaded_at.is_some());
 
         let file = db
-            .insert_file(Some(folder.id), "photo.jpg", asset.id, None, None)
+            .insert_file(Some(folder.id), "photo.jpg", asset.id)
             .await
             .unwrap()
             .unwrap();
@@ -600,7 +657,7 @@ mod tests {
 
         // Same path again: the partial unique index wins.
         let duplicate = db
-            .insert_file(Some(folder.id), "photo.jpg", asset.id, None, None)
+            .insert_file(Some(folder.id), "photo.jpg", asset.id)
             .await
             .unwrap();
         assert!(duplicate.is_none());
@@ -632,11 +689,95 @@ mod tests {
 
     #[sqlx::test(migrations = "../../migrations")]
     #[ignore = "requires PostgreSQL; run `make test-db`"]
+    async fn asset_times_keep_earliest_and_fallback(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let owner = [1_u8; 32];
+        let t = |seconds: i64| chrono::DateTime::<chrono::Utc>::from_timestamp(seconds, 0).unwrap();
+
+        db.upsert_asset(&hash(21), 10, None, &owner).await.unwrap();
+        db.update_asset_times(
+            &hash(21),
+            Some(t(300)),
+            Some("exif"),
+            Some(60),
+            Some(t(200)),
+            Some(t(400)),
+        )
+        .await
+        .unwrap();
+
+        let times = db.find_asset_times(&hash(21)).await.unwrap().unwrap();
+        assert_eq!(times.captured_at, Some(t(300)));
+        assert_eq!(times.captured_at_source.as_deref(), Some("exif"));
+        assert_eq!(times.source_created_at, Some(t(200)));
+        assert_eq!(times.source_modified_at, Some(t(400)));
+        assert_eq!(times.search_time, t(300));
+        assert_eq!(times.time_source, "captured_at");
+
+        // A later duplicate with smaller filesystem times lowers both minima
+        // and an earlier captured time wins.
+        db.update_asset_times(
+            &hash(21),
+            Some(t(250)),
+            Some("video"),
+            Some(0),
+            Some(t(150)),
+            Some(t(350)),
+        )
+        .await
+        .unwrap();
+
+        let times = db.find_asset_times(&hash(21)).await.unwrap().unwrap();
+        assert_eq!(times.captured_at, Some(t(250)));
+        assert_eq!(times.captured_at_source.as_deref(), Some("video"));
+        assert_eq!(times.source_created_at, Some(t(150)));
+        assert_eq!(times.source_modified_at, Some(t(350)));
+        assert_eq!(times.search_time, t(250));
+        assert_eq!(times.time_source, "captured_at");
+
+        // Missing or larger values never replace the canonical minimum.
+        db.update_asset_times(&hash(21), None, None, None, Some(t(180)), Some(t(500)))
+            .await
+            .unwrap();
+
+        let times = db.find_asset_times(&hash(21)).await.unwrap().unwrap();
+        assert_eq!(times.captured_at, Some(t(250)));
+        assert_eq!(times.captured_at_source.as_deref(), Some("video"));
+        assert_eq!(times.source_created_at, Some(t(150)));
+        assert_eq!(times.source_modified_at, Some(t(350)));
+        assert_eq!(times.search_time, t(250));
+        assert_eq!(times.time_source, "captured_at");
+
+        // Without captured_at, search falls back to source_created_at.
+        let (_asset, _) = db.upsert_asset(&hash(22), 10, None, &owner).await.unwrap();
+        db.update_asset_times(&hash(22), None, None, None, Some(t(100)), Some(t(200)))
+            .await
+            .unwrap();
+
+        let times = db.find_asset_times(&hash(22)).await.unwrap().unwrap();
+        assert_eq!(times.captured_at, None);
+        assert_eq!(times.source_created_at, Some(t(100)));
+        assert_eq!(times.source_modified_at, Some(t(200)));
+        assert_eq!(times.search_time, t(100));
+        assert_eq!(times.time_source, "source_created_at");
+
+        // With no file or capture times, the server import time is the fallback.
+        let (asset, _) = db.upsert_asset(&hash(23), 10, None, &owner).await.unwrap();
+        let times = db.find_asset_times(&hash(23)).await.unwrap().unwrap();
+        assert_eq!(times.captured_at, None);
+        assert_eq!(times.source_created_at, None);
+        assert_eq!(times.source_modified_at, None);
+        assert_eq!(times.search_time, asset.created_at);
+        assert_eq!(times.time_source, "created_at");
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore = "requires PostgreSQL; run `make test-db`"]
     async fn missing_and_non_folder_paths_are_reported(pool: PgPool) {
         let db = Database::from_pool(pool);
         let owner = [1_u8; 32];
         let (asset, _) = db.upsert_asset(&hash(3), 1, None, &owner).await.unwrap();
-        db.insert_file(None, "file", asset.id, None, None)
+        db.insert_file(None, "file", asset.id)
             .await
             .unwrap()
             .unwrap();

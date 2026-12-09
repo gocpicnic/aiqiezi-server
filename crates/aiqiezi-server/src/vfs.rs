@@ -302,10 +302,6 @@ fn root_entry() -> VfsEntry {
         kind: "folder".to_string(),
         asset: None,
         virtual_root: true,
-        source_created_at: None,
-        source_modified_at: None,
-        created_at: None,
-        updated_at: None,
     }
 }
 
@@ -318,10 +314,6 @@ fn entry_from_record(record: &VfsEntryRecord, path: String) -> Result<VfsEntry, 
         kind: record.kind.clone(),
         asset: asset_from_record(record)?,
         virtual_root: false,
-        source_created_at: record.source_created_at.map(|value| value.to_rfc3339()),
-        source_modified_at: record.source_modified_at.map(|value| value.to_rfc3339()),
-        created_at: Some(record.created_at.to_rfc3339()),
-        updated_at: Some(record.updated_at.to_rfc3339()),
     })
 }
 
@@ -350,6 +342,12 @@ fn asset_from_record(record: &VfsEntryRecord) -> Result<Option<VfsAssetInfo>, Vf
         mime_type: record.mime_type.clone(),
         storage_status: record.storage_status.clone().unwrap_or_default(),
         downloaded_at: record.downloaded_at.map(|value| value.to_rfc3339()),
+        captured_at: record.captured_at.map(|value| value.to_rfc3339()),
+        captured_at_source: record.captured_at_source.clone(),
+        source_created_at: record.source_created_at.map(|value| value.to_rfc3339()),
+        source_modified_at: record.source_modified_at.map(|value| value.to_rfc3339()),
+        search_time: record.search_time.map(|value| value.to_rfc3339()),
+        time_source: record.time_source.clone(),
     }))
 }
 
@@ -382,17 +380,13 @@ mod tests {
     #[ignore = "requires PostgreSQL; run `make test-db`"]
     async fn lists_stats_trees_and_counts(pool: PgPool) {
         let db = Database::from_pool(pool);
-        let folder = db
-            .insert_folder(None, "2024", None, None)
-            .await
-            .unwrap()
-            .unwrap();
+        let folder = db.insert_folder(None, "2024").await.unwrap().unwrap();
         let asset = db
             .upsert_asset(&[7_u8; 32], 5, Some("image/jpeg"), &[1_u8; 32])
             .await
             .unwrap()
             .0;
-        db.insert_file(Some(folder.id), "photo.jpg", asset.id, None, None)
+        db.insert_file(Some(folder.id), "photo.jpg", asset.id)
             .await
             .unwrap()
             .unwrap();
@@ -473,11 +467,11 @@ mod tests {
             .await
             .unwrap()
             .0;
-        db.insert_file(None, "a.bin", asset.id, None, None)
+        db.insert_file(None, "a.bin", asset.id)
             .await
             .unwrap()
             .unwrap();
-        db.insert_file(None, "b.bin", asset.id, None, None)
+        db.insert_file(None, "b.bin", asset.id)
             .await
             .unwrap()
             .unwrap();

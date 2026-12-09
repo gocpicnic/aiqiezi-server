@@ -55,10 +55,7 @@ mod tests {
     #[ignore = "requires PostgreSQL; run `make test-db`"]
     async fn returns_root_entries(pool: PgPool) {
         let db = Database::from_pool(pool);
-        db.insert_folder(None, "2024", None, None)
-            .await
-            .unwrap()
-            .unwrap();
+        db.insert_folder(None, "2024").await.unwrap().unwrap();
         let state = JsonState {
             endpoint_id: SecretKey::generate().public(),
             started: Instant::now(),

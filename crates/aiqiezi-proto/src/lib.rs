@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// The wire protocol version.
-pub const PROTOCOL_VERSION: u16 = 2;
+pub const PROTOCOL_VERSION: u16 = 3;
 
 /// ALPN used for JSON control and metadata requests.
 pub const ALPN_JSON: &[u8] = b"/aiqiezi-json/1";
@@ -80,6 +80,12 @@ pub struct ImportParams {
     pub source_created_at_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_modified_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub captured_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub captured_at_source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub captured_at_offset_minutes: Option<i16>,
     #[serde(default)]
     pub check_only: bool,
     #[serde(default)]
@@ -158,6 +164,18 @@ pub struct VfsAssetInfo {
     pub storage_status: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub downloaded_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub captured_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub captured_at_source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_created_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_modified_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search_time: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_source: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -172,14 +190,6 @@ pub struct VfsEntry {
     pub asset: Option<VfsAssetInfo>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub virtual_root: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source_created_at: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source_modified_at: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub created_at: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub updated_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -365,6 +375,9 @@ mod tests {
             mime_type: Some("image/jpeg".to_string()),
             source_created_at_ms: Some(1),
             source_modified_at_ms: Some(2),
+            captured_at_ms: Some(3),
+            captured_at_source: Some("exif".to_string()),
+            captured_at_offset_minutes: Some(480),
             check_only: false,
             conflict_policy: super::ConflictPolicy::Rename,
         };
@@ -397,12 +410,14 @@ mod tests {
                 mime_type: Some("image/jpeg".to_string()),
                 storage_status: "complete".to_string(),
                 downloaded_at: None,
+                captured_at: None,
+                captured_at_source: None,
+                source_created_at: None,
+                source_modified_at: None,
+                search_time: None,
+                time_source: None,
             }),
             virtual_root: false,
-            source_created_at: None,
-            source_modified_at: None,
-            created_at: None,
-            updated_at: None,
         };
 
         let encoded = serde_json::to_string(&entry).unwrap();

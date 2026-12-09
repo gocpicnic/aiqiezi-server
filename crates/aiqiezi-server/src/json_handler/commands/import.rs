@@ -226,12 +226,7 @@ async fn import_folder(
         );
     }
 
-    let source_created_at = timestamp_ms(params.source_created_at_ms);
-    let source_modified_at = timestamp_ms(params.source_modified_at_ms);
-    match db
-        .insert_folder(parent_id, name, source_created_at, source_modified_at)
-        .await
-    {
+    match db.insert_folder(parent_id, name).await {
         Ok(Some(node)) => result(
             request_id,
             ImportResult {
@@ -309,6 +304,23 @@ async fn import_file(
     };
     let source_created_at = timestamp_ms(params.source_created_at_ms);
     let source_modified_at = timestamp_ms(params.source_modified_at_ms);
+    let captured_at = timestamp_ms(params.captured_at_ms);
+    let captured_at_source = match params.captured_at_source.as_deref() {
+        None => None,
+        Some("exif" | "video" | "unknown") => params.captured_at_source.clone(),
+        Some(_) => {
+            return invalid(
+                request_id,
+                "captured_at_source must be exif, video, or unknown",
+            )
+        }
+    };
+    let captured_at_offset_minutes = params.captured_at_offset_minutes;
+    if let Some(offset) = captured_at_offset_minutes {
+        if !(-840..=840).contains(&offset) {
+            return invalid(request_id, "captured_at_offset_minutes is out of range");
+        }
+    }
     let hash_bytes = hash.as_bytes();
 
     if let Some(node) = existing {
@@ -344,6 +356,21 @@ async fn import_file(
         }
 
         if asset.storage_status == STORAGE_STATUS_COMPLETE {
+            if !params.check_only {
+                if let Err(error) = db
+                    .update_asset_times(
+                        hash_bytes,
+                        captured_at,
+                        captured_at_source.as_deref(),
+                        captured_at_offset_minutes,
+                        source_created_at,
+                        source_modified_at,
+                    )
+                    .await
+                {
+                    return internal(request_id, error);
+                }
+            }
             return result(
                 request_id,
                 ImportResult {
@@ -380,6 +407,20 @@ async fn import_file(
             Ok((asset, _)) => asset,
             Err(error) => return conflict(request_id, path, error.to_string()),
         };
+
+        if let Err(error) = db
+            .update_asset_times(
+                hash_bytes,
+                captured_at,
+                captured_at_source.as_deref(),
+                captured_at_offset_minutes,
+                source_created_at,
+                source_modified_at,
+            )
+            .await
+        {
+            return internal(request_id, error);
+        }
 
         if asset.storage_status == STORAGE_STATUS_COMPLETE {
             return result(
@@ -458,14 +499,25 @@ async fn import_file(
 
     if complete {
         let asset = asset.expect("complete asset");
+        if let Err(error) = db
+            .update_asset_times(
+                hash_bytes,
+                captured_at,
+                captured_at_source.as_deref(),
+                captured_at_offset_minutes,
+                source_created_at,
+                source_modified_at,
+            )
+            .await
+        {
+            return internal(request_id, error);
+        }
         return insert_file_result(
             db,
             parent_id,
             name,
             path,
             asset,
-            source_created_at,
-            source_modified_at,
             ImportAction::Register,
             false,
             request_id,
@@ -481,25 +533,27 @@ async fn import_file(
         Err(error) => return conflict(request_id, path, error.to_string()),
     };
 
+    if let Err(error) = db
+        .update_asset_times(
+            hash_bytes,
+            captured_at,
+            captured_at_source.as_deref(),
+            captured_at_offset_minutes,
+            source_created_at,
+            source_modified_at,
+        )
+        .await
+    {
+        return internal(request_id, error);
+    }
+
     let action = if asset.storage_status == STORAGE_STATUS_COMPLETE {
         ImportAction::Register
     } else {
         download_notify.notify_one();
         ImportAction::Queued
     };
-    insert_file_result(
-        db,
-        parent_id,
-        name,
-        path,
-        asset,
-        source_created_at,
-        source_modified_at,
-        action,
-        false,
-        request_id,
-    )
-    .await
+    insert_file_result(db, parent_id, name, path, asset, action, false, request_id).await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -684,22 +738,11 @@ async fn insert_file_result(
     name: &str,
     path: String,
     asset: AssetRecord,
-    source_created_at: Option<DateTime<Utc>>,
-    source_modified_at: Option<DateTime<Utc>>,
     action: ImportAction,
     transferred: bool,
     request_id: Option<String>,
 ) -> Response {
-    match db
-        .insert_file(
-            parent_id,
-            name,
-            asset.id,
-            source_created_at,
-            source_modified_at,
-        )
-        .await
-    {
+    match db.insert_file(parent_id, name, asset.id).await {
         Ok(Some(node)) => result(
             request_id,
             ImportResult {
@@ -953,6 +996,9 @@ mod tests {
             mime_type: Some("text/plain".to_string()),
             source_created_at_ms: None,
             source_modified_at_ms: None,
+            captured_at_ms: None,
+            captured_at_source: None,
+            captured_at_offset_minutes: None,
             check_only: check,
             conflict_policy,
         })
@@ -968,6 +1014,9 @@ mod tests {
             mime_type: None,
             source_created_at_ms: None,
             source_modified_at_ms: None,
+            captured_at_ms: None,
+            captured_at_source: None,
+            captured_at_offset_minutes: None,
             check_only: check,
             conflict_policy: aiqiezi_proto::ConflictPolicy::Error,
         })
@@ -1104,7 +1153,7 @@ mod tests {
             )
             .await
             .unwrap();
-        db.insert_file(None, "photo.txt", asset.id, None, None)
+        db.insert_file(None, "photo.txt", asset.id)
             .await
             .unwrap()
             .unwrap();
@@ -1145,7 +1194,7 @@ mod tests {
             )
             .await
             .unwrap();
-        db.insert_file(None, "photo.txt", asset.id, None, None)
+        db.insert_file(None, "photo.txt", asset.id)
             .await
             .unwrap()
             .unwrap();
@@ -1203,7 +1252,7 @@ mod tests {
             )
             .await
             .unwrap();
-        db.insert_file(None, "photo.txt", asset.id, None, None)
+        db.insert_file(None, "photo.txt", asset.id)
             .await
             .unwrap()
             .unwrap();
@@ -1325,7 +1374,7 @@ mod tests {
             .upsert_asset(hash.as_bytes(), 5, Some("text/plain"), remote.as_bytes())
             .await
             .unwrap();
-        db.insert_file(None, "photo.txt", asset.id, None, None)
+        db.insert_file(None, "photo.txt", asset.id)
             .await
             .unwrap()
             .unwrap();
@@ -1354,7 +1403,7 @@ mod tests {
             .upsert_asset(hash.as_bytes(), 5, Some("text/plain"), remote.as_bytes())
             .await
             .unwrap();
-        db.insert_file(None, "photo.txt", asset.id, None, None)
+        db.insert_file(None, "photo.txt", asset.id)
             .await
             .unwrap()
             .unwrap();
