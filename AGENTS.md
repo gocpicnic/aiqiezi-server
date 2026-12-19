@@ -184,6 +184,7 @@ crates/aiqiezi-server/src/
 - iroh JSON ALPN for control and metadata.
 - iroh-blobs for media upload/download.
 - PostgreSQL through `sqlx`.
+- Tantivy for the derived search index (Phase 6; not yet implemented).
 - `serde` / `serde_json` for protocol messages.
 - `argon2` / `password-hash` for bootstrap password storage.
 - `tracing` for structured logs.
@@ -202,6 +203,7 @@ crates/aiqiezi-server/src/
 - upload/download coordination;
 - store client-supplied asset properties without parsing media;
 - pagination, cursors, and search;
+- derived Tantivy search index synchronization, rebuild, and diagnostics;
 - backups, integrity checks, and maintenance;
 - health and operational status.
 
@@ -357,6 +359,48 @@ create index clients_enabled_idx on clients(enabled);
   temporary tags only for short-lived local operations.
 - Do not enable iroh-blobs push requests for imports.
 - Test restore, not just backup.
+
+## Search rules
+
+- Search is a first-class feature. Use Tantivy as the text-search engine
+  (Phase 6; not yet implemented).
+- PostgreSQL is the source of truth. The Tantivy index under
+  `<AIQIEZI_DATA_DIR>/search` is derived and rebuildable; never treat it as
+  authoritative metadata or require it for metadata integrity.
+- Do not add PostgreSQL FTS (`tsvector`/`tsquery`) or `pg_trgm` search indexes.
+  PostgreSQL keeps relational data and B-tree indexes for IDs, hashes,
+  structured filters, and relationships.
+- Index one document per asset. Include active filenames and full VFS paths, and
+  labels, description, and client-supplied camera/property text when those
+  tables exist. Resolve active paths from PostgreSQL for search responses.
+- Normalize indexed and query text consistently (lowercase Unicode). Index
+  bigram n-grams for arbitrary substring matching of 2+ characters and separate
+  word/`jieba-rs` tokens for relevance ranking. Reject 1-character queries.
+- Multiple query terms are ANDed. For queries longer than 2 characters, require
+  all query bigrams and verify contiguous order/phrase to avoid false positives.
+- Rank exact and filename/path prefix matches above label/description matches,
+  with a deterministic tie-breaker. Use cursor pagination; avoid deep offsets.
+- Keep structured filters (`search_time`, `size_bytes`, `mime_type`,
+  `storage_status`, labels) as fast fields in the index so filtering and
+  pagination do not depend on PostgreSQL post-filter gaps. Structure them; do
+  not cast dates, sizes, or dimensions into text search.
+- Synchronize writes through a PostgreSQL `search_outbox` table written in the
+  same transaction as asset, VFS, metadata, and property changes. Folder
+  rename/move must enqueue every affected descendant asset.
+- The daemon owns one Tantivy `IndexWriter`. A background worker drains the
+  outbox in batches, updates documents, commits, and reloads readers. Retries
+  must be idempotent; errors must be observable and must not fail imports or
+  corrupt metadata.
+- Run Tantivy index and search work off the Tokio async threads. Bound writer
+  memory and merge concurrency for NAS deployments.
+- Rebuild the index from PostgreSQL when it is missing, has an incompatible
+  schema version, or on operator request. Build into a temporary directory and
+  swap it so searches can continue on the old index. Expose local-only
+  `search-status` and `search-rebuild` commands; never expose index paths or
+  raw internal errors to remote clients.
+- The index is derived; backups may omit it because it can be rebuilt. Never
+  store media bytes in Tantivy and never parse media to populate it; properties
+  come from client metadata.
 
 ## Logging rules
 

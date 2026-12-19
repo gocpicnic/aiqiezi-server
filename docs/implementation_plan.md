@@ -7,7 +7,7 @@
 
 # Server Implementation Plan
 
-Last updated: 2026-12-03
+Last updated: 2026-12-19
 
 ## Status
 
@@ -25,12 +25,17 @@ workflow are implemented ahead of the main phase order. Docker image tags use
 the Cargo package version plus a `YYYYMMDDHHMMSS` UTC build timestamp. CI image
 publishing is still deferred.
 
-Deferred: remaining Phase 2.4 tables (`meta_entries`, `asset_search`,
-`upload_sessions`, `asset_properties`), metadata/search/read APIs, and Phase 3
-client administration commands. Thumbnails and media property extraction are
-client-side.
+Deferred: remaining Phase 2.4 tables (`meta_entries`, `upload_sessions`,
+`asset_properties`), asset read APIs, the Phase 6 Tantivy search implementation,
+and Phase 3 client administration commands. Thumbnails and media property
+extraction are client-side.
 
-Next: remaining Phase 2.4 tables and Phase 3 administration commands.
+Search architecture is decided: search is a first-class feature backed by a
+derived Tantivy index, with PostgreSQL as the source of truth and no
+PostgreSQL FTS/`pg_trgm` search indexes. The search API is not implemented yet.
+
+Next: remaining Phase 2.4 tables, Phase 6 Tantivy search, and Phase 3
+administration commands.
 
 ## Purpose
 
@@ -62,7 +67,8 @@ Rust edition:       2021
 PostgreSQL:         17
 Content hash:       BLAKE3
 Asset ID:           UUID
-Search:             PostgreSQL FTS + jieba-rs + pg_trgm
+Search:             Tantivy derived index (PostgreSQL authoritative)
+Search text:        bigram n-grams + word/jieba tokens, 2+ character queries
 Media storage:      content-addressed filesystem
 Deployment:         single-file compose.yaml on Linux Docker Engine
 Server build:       x86_64-unknown-linux-musl, built outside Docker
@@ -638,8 +644,9 @@ tables. File-backed `auth.json` is not read and must not be recreated.
 ### Step 2.4 — Domain schema
 
 Status: `assets` and `vfs_nodes` are implemented. `meta_entries`,
-`asset_search`, `upload_sessions`, and `asset_properties` remain deferred.
-`media_jobs` is not planned; media processing is client-side.
+`upload_sessions`, and `asset_properties` remain deferred. Search is a derived
+Tantivy index rather than a PostgreSQL table; see Phase 6. `media_jobs` is not
+planned; media processing is client-side.
 
 Create migrations for:
 
@@ -647,7 +654,6 @@ Create migrations for:
 assets
 vfs_nodes
 meta_entries
-asset_search
 upload_sessions
 asset_properties
 ```
@@ -659,7 +665,9 @@ Requirements:
 - soft deletion flags;
 - indexes for normal query paths;
 - cursor-friendly ordering;
-- `pg_trgm` extension.
+- B-tree indexes for structured filters (`search_time`, `size_bytes`,
+  `mime_type`, `storage_status`); no PostgreSQL FTS or `pg_trgm` search indexes
+  (see Phase 6).
 
 For soft-deleted VFS entries, use a partial unique index instead of a plain
 unique constraint:
@@ -841,8 +849,8 @@ Implement:
 - internal test fixtures or an internal importer for metadata-only asset rows.
 
 Do not expose a public `asset-create` command. Upload finalization is the
-canonical public asset-creation path, so asset, VFS, metadata, and search rows
-are created together atomically.
+canonical public asset-creation path, so asset, VFS, metadata, and search
+outbox rows are created together atomically; Tantivy is updated asynchronously.
 
 ### Step 4.4 — Asset list/get
 
@@ -880,7 +888,7 @@ Implement:
 
 - confirm blob exists;
 - verify hash and size;
-- create asset, VFS entry, metadata, and search rows in one transaction;
+- create asset, VFS entry, metadata, and search outbox rows in one transaction;
 - return asset ID and revision.
 
 ### Step 5.3 — Download authorization
@@ -904,42 +912,116 @@ if multi-user access is added.
 
 ## Phase 6 — Search
 
-### Step 6.1 — Tokenization
+Status: design decided; not implemented.
+
+Search is a first-class feature. Use Tantivy as the text-search engine.
+PostgreSQL remains the source of truth; the Tantivy index is derived and
+rebuildable. Do not add PostgreSQL FTS (`tsvector`/`tsquery`) or `pg_trgm`
+search indexes. PostgreSQL keeps relational data and B-tree indexes for IDs,
+hashes, structured filters, and relationships; `search_time`, `size_bytes`,
+`mime_type`, `storage_status`, and labels are structured filters, not text.
+
+### Step 6.1 — Tokenization and query semantics
 
 Implement:
 
-- combine name/path/labels/description;
-- `jieba-rs` segmentation;
-- stable token normalization;
-- unit tests in Chinese and English.
+- one search document per asset, combining active filenames, active full VFS
+  paths, labels/description, and client-supplied camera/property text when
+  those tables exist;
+- normalized lowercase Unicode text with consistent normalization for indexing
+  and queries;
+- bigram n-grams for arbitrary substring matching, including 2-character
+  inputs such as `ab`, `20`, or `26`;
+- separate word/`jieba-rs` token fields for relevance ranking and Chinese and
+  English text;
+- minimum query length 2; reject 1-character queries;
+- multiple query terms are ANDed;
+- for queries longer than 2 characters, require all query bigrams and verify
+  contiguous order/phrase to avoid false positives;
+- exact and filename/path prefix matches rank above label/description matches,
+  with a deterministic tie-breaker;
+- unit tests in Chinese and English, including digits, punctuation, paths, and
+  case normalization.
 
-### Step 6.2 — Search persistence
+Searchable document fields:
+
+```text
+asset_id
+active file names and full VFS paths
+labels / description / camera text        when available
+```
+
+Fast fields for structured filters:
+
+```text
+search_time
+size_bytes
+mime_type
+storage_status
+labels                                    when available
+```
+
+### Step 6.2 — Tantivy index
 
 Implement:
 
-- `search_text`;
-- `search_tokens`;
-- generated `search_vector`;
-- `pg_trgm` index;
-- backfill command.
+- Tantivy schema with an explicit schema version;
+- index directory under `<AIQIEZI_DATA_DIR>/search`;
+- one `IndexWriter` owned by the daemon, with readers reloaded after commits;
+- blocking index/search work offloaded from Tokio async threads;
+- bounded writer memory/merge concurrency for NAS deployments;
+- tests using a temporary index directory.
 
-### Step 6.3 — Search command
+The index is derived. Never treat Tantivy as authoritative metadata; it may be
+rebuilt from PostgreSQL after restore, corruption, or schema changes.
+
+### Step 6.3 — Synchronization and rebuild
 
 Implement:
 
-- `asset-search`;
-- query tokenization;
-- PostgreSQL FTS ranking;
-- `pg_trgm` fallback for substring matches;
-- cursor pagination;
-- filters for labels, date, size, and MIME.
+- migration `0006_search.sql` with a `search_outbox` table (asset ID, revision,
+  queued time, error state);
+- enqueue affected asset IDs in the same PostgreSQL transaction as import, VFS,
+  metadata, or property changes;
+- folder rename/move enqueues every affected descendant asset;
+- a background worker drains the outbox in batches, rebuilds each asset
+  document from PostgreSQL, updates Tantivy, commits, reloads readers, and
+  clears processed rows;
+- idempotent retries; failures stay observable and must not corrupt metadata or
+  fail imports;
+- remove documents for assets with no active VFS paths;
+- startup backfill when the index is missing or has an incompatible schema
+  version;
+- rebuild into a temporary directory and swap it in so searches can continue on
+  the old index during a rebuild.
 
-Do not add Tantivy unless real usage proves PostgreSQL search is
-insufficient.
+### Step 6.4 — Search command
 
-Search indexes contain metadata supplied by clients. The server does not parse
-media to populate them; EXIF, dimensions, and duration come from import
-properties.
+Implement:
+
+- authenticated JSON `asset-search` command with shared protocol types;
+- results return one asset per search document with active paths resolved from
+  PostgreSQL;
+- filters for labels, date (`search_time`), size, MIME, and storage status;
+- cursor pagination with deterministic ordering; avoid deep offsets;
+- default and maximum result limits;
+- structured filters evaluated against fast fields before fetching
+  authoritative rows from PostgreSQL.
+
+### Step 6.5 — Search operations
+
+Implement server-local commands:
+
+- `search-status`: schema version, indexed document count, pending outbox rows,
+  rebuilding state, and last index error;
+- `search-rebuild`: rebuild the index from PostgreSQL with progress and atomic
+  replacement;
+- include aggregate index health in diagnostics without exposing index paths or
+  raw internal errors.
+
+The index contains metadata supplied by clients. The server does not parse
+media to populate it; EXIF, dimensions, duration, camera, and other properties
+come from import metadata.
 
 ## Phase 7 — Docker, CI/CD, and deployment
 
@@ -1316,12 +1398,15 @@ Implemented:
 
 Not implemented yet:
 
-- remaining Phase 2.4 tables (`meta_entries`, `asset_search`,
-  `upload_sessions`, `asset_properties`);
+- remaining Phase 2.4 tables (`meta_entries`, `upload_sessions`,
+  `asset_properties`);
 - Phase 3 PostgreSQL-backed client whitelist administration;
-- metadata search and read APIs.
+- asset read APIs;
+- Phase 6 Tantivy search index, `asset-search`, and search synchronization
+  commands.
 
 Client-side follow-up, outside this server plan: property extraction and local
 thumbnails.
 
-Next: remaining Phase 2.4 tables and Phase 3 whitelist authorization.
+Next: remaining Phase 2.4 tables, Phase 6 Tantivy search, and Phase 3
+whitelist authorization.

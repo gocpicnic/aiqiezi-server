@@ -90,8 +90,10 @@ the server filesystem directly.
 
 ## Main components
 
-- **PostgreSQL**: assets, folders/VFS nodes, tags, search indexes, server
-  auth state, and the client whitelist.
+- **PostgreSQL**: assets, folders/VFS nodes, tags, server auth state, and the
+  client whitelist.
+- **Search index (planned)**: a derived Tantivy text index under `data/search`,
+  synchronized through a PostgreSQL outbox; PostgreSQL remains authoritative.
 - **Media storage**: photos and videos in an iroh-blobs content-addressed
   `FsStore`.
 - **iroh JSON**: client control and metadata commands.
@@ -439,6 +441,30 @@ f  /README.txt  2.0 KiB  complete
 The JSON commands are the canonical interface for the CLI and agents. Human
 output is presentation-only and is rendered from the JSON response.
 
+## Search
+
+Search is a first-class feature. The planned Phase 6 design uses a derived
+Tantivy index; PostgreSQL remains the sole source of truth. Search is not
+implemented yet.
+
+- One search result represents one asset, with its active VFS paths resolved
+  from PostgreSQL. Active filenames and full VFS paths are searchable; labels,
+  description, and client-supplied camera/property text are added when those
+  metadata tables exist.
+- Queries must be at least 2 characters. Matching is case-insensitive substring
+  search over normalized text using bigram n-grams, so inputs such as `ab`,
+  `20`, and `26` work. Separate word/`jieba-rs` tokens provide relevance
+  ranking for Chinese and English.
+- Multiple query terms are ANDed. Filters for date (`search_time`), size, MIME,
+  storage status, and labels are structured fields, not text search.
+- PostgreSQL `search_outbox` rows are written in the same transaction as
+  import, VFS, metadata, and property changes. A background worker updates the
+  Tantivy index in batches; writes are expected to be much less frequent than
+  reads.
+- Local-only `search-status` and `search-rebuild` commands maintain and inspect
+  the index. The index is rebuildable from PostgreSQL and is not authoritative.
+- Do not add PostgreSQL FTS or `pg_trgm` search indexes.
+
 ## Logging
 
 The server logs to stderr and to daily rolling files:
@@ -486,7 +512,8 @@ Production data lives outside the repository, beside the deployed
 │   │   ├── data/       # content-addressed blob files
 │   │   └── temp/       # transient import staging
 │   ├── config/
-│   └── logs/
+│   ├── logs/
+│   └── search/         # derived Tantivy index (planned; rebuildable)
 ├── run/                # local control socket and instance lock
 └── backups/
 ```
@@ -514,7 +541,8 @@ local stores and the wire protocol is unchanged.
 
 PostgreSQL stores metadata only. Back up PostgreSQL and
 `data/keys/secret_key.bin` together; media bytes remain in the content-addressed
-media tree.
+media tree. The derived `data/search` Tantivy index can be rebuilt from
+PostgreSQL; including it in backups only shortens recovery.
 
 File-backed `data/keys/auth.json` is no longer imported. If upgrading from a
 release that used it, migrate with the previous release first; otherwise use the
@@ -733,11 +761,14 @@ foundation are implemented:
   deployment guide
 - in-process transport, import, media-download, and lock/local control tests
 
-The remaining domains are tags/albums, metadata search indexes, asset read
-APIs, and Phase 3 client administration. Thumbnails and media property
-extraction are client-side; the server does not run media jobs. Client
+The remaining domains are tags/albums, the Phase 6 Tantivy search index and
+`asset-search` command, asset read APIs, and Phase 3 client administration.
+Search is a first-class feature; its architecture is decided around a derived
+Tantivy index rather than PostgreSQL FTS or `pg_trgm`. Thumbnails and media
+property extraction are client-side; the server does not run media jobs. Client
 authorization is PostgreSQL-backed and bootstrap-enrolled. Next phase: the
-remaining Phase 2.4 domain tables and Phase 3 administration commands.
+remaining Phase 2.4 domain tables, Phase 6 search, and Phase 3 administration
+commands.
 
 ## Documentation
 
